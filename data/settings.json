@@ -1,8 +1,8 @@
 {
   "org": "https://dev.azure.com/optimo-v4",
-  "project": "Unicorn Connected Apps",
+  "project": "Optimo - C-Apps",
   "prProjects": "OPTIMO",
-  "team": "",
+  "team": "Team Anushan",
   "members": [
     "anushan@unicornconnectedapps.com",
     "kajavathanan@unicornconnectedapps.com",
@@ -10,5 +10,6 @@
     "shangave.m@unicornconnectedapps.com",
     "thuvakaran@unicornconnectedapps.com"
   ],
-  "template": "Sprint_Review - 96.pptx"
+  "template": "Sprint_Review - 96.pptx",
+  "extProject": "OPTIMO"
 }

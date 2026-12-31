@@ -17,6 +17,7 @@ from flask import Flask, jsonify, request, send_file
 from PIL import Image
 
 import deck
+import goals as goals_mod
 import report
 from devops import DevOps, DevOpsError
 
@@ -57,7 +58,7 @@ def home():
 def settings():
     s = json.loads(SETTINGS.read_text("utf-8")) if SETTINGS.exists() else {}
     if os.environ.get("SPRINT_SLIDES_ORG"):
-        s.update(org=os.environ["SPRINT_SLIDES_ORG"], project="Demo", prProjects="Code")
+        s.update(org=os.environ["SPRINT_SLIDES_ORG"], project="Demo", prProjects="Code", extProject="OPTIMO")
     return jsonify(**s, demo=bool(os.environ.get("SPRINT_SLIDES_ORG")), hasTemplate=TEMPLATE.exists(), hasToken=bool(os.environ.get("AZDO_PAT")))
 
 
@@ -76,11 +77,13 @@ def client():
 @app.post("/api/connect")
 def connect():
     b = request.json
-    c = DevOps(b["org"], b["project"], b.get("pat") or os.environ.get("AZDO_PAT", ""), b.get("prProjects", ""))
+    c = DevOps(b["org"], b["project"], b.get("pat") or os.environ.get("AZDO_PAT", ""),
+               b.get("prProjects", ""), b.get("extProject", ""))
     teams = c.teams()
     c.check_pr_projects()
     STATE.update(client=c, report=None, cache={})
-    save(org=c.org, project=c.project, prProjects=", ".join(c.pr_projects))
+    save(org=c.org, project=c.project, prProjects=", ".join(c.pr_projects),
+         extProject=c.ext_project)
     return jsonify(teams=teams)
 
 
@@ -94,7 +97,11 @@ def team():
 
 @app.post("/api/people")
 def people():
-    return jsonify(people=client().sprint_people(request.json["path"]))
+    b = request.json
+    sprint = b.get("sprint")  # optional; enables external item counting when provided
+    start = (sprint or {}).get("start")
+    end = (sprint or {}).get("end")
+    return jsonify(people=client().sprint_people(b["path"], start, end))
 
 
 @app.post("/api/load")
@@ -104,10 +111,24 @@ def load():
         raise ValueError("Select at least one team member.")
     c = client()
     c.warnings = []
-    r = report.build(c, b["sprint"], b["members"])
+    count_ext = bool(b.get("countExtHours", False))
+    r = report.build(c, b["sprint"], b["members"], count_ext_hours=count_ext)
     STATE.update(report=r, cache={})
     save(members=[m["id"] for m in b["members"]])
     return jsonify({**r, "images": [{k: v for k, v in i.items() if k != "url"} for i in r["images"]]})
+
+
+@app.post("/api/goals")
+def api_goals():
+    """Accept ticked planned rows and return a goal summary."""
+    b = request.json
+    rows = b.get("rows", [])
+    limit = int(b.get("limit", 6))
+    try:
+        result, uncovered = goals_mod.summarise_goals(rows, limit)
+    except Exception:
+        return jsonify(goals=[], uncovered=0)
+    return jsonify(goals=result, uncovered=uncovered)
 
 
 def picture(n):
@@ -165,7 +186,7 @@ def generate():
             shots.setdefault(meta["caption"], []).append({"data": data, "size": size})
         except DevOpsError as e:
             log.append(f"Screenshot for {meta['caption']} was skipped: {e}")
-    sections = {k: b["sections"][k] for k in r["sections"]}
+    sections = {k: b["sections"].get(k, []) for k in deck.NAMES if k != "demo"}
     sections["demo"] = list(shots.items())
     sp = r["sprint"]
     cover = {"sprint": sp, "date": b["date"], "by": b["by"].strip()}

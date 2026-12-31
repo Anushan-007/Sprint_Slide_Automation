@@ -42,6 +42,9 @@ tr.off td:not(:first-child){color:#6f6878;background:var(--soft)}td[contentedita
 td[data-s]{font-weight:600;white-space:nowrap}td[data-s=done]{color:var(--ok)}td[data-s=wait]{color:var(--wait)}
 .tools input{width:230px!important;margin:0 0 0 auto!important;padding:6px 10px!important}
 .pics{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:16px}.pics label{font-weight:400;border:2px solid var(--line);cursor:pointer;opacity:.62}.pics label:has(:checked){border-color:var(--plum);opacity:1}.pics img{width:100%;height:140px;object-fit:contain;background:var(--paper);display:block}.pics span{display:flex;gap:9px;padding:9px 10px;line-height:1.35}.pics small{display:block;color:var(--mut)}
+/* goal sources info box */
+.goal-sources{background:var(--soft);border:1px solid var(--line);padding:12px 16px;font-size:13px;color:var(--mut);display:grid;gap:8px}
+.goal-sources strong{color:var(--ink)}
 /* bottom bar */
 footer{background:#fff;border-top:1px solid var(--line);box-shadow:0 -4px 14px #2a09470f}#result{padding:12px 24px;border-bottom:1px solid var(--line);background:#eaf5ee;max-height:34vh;overflow:auto}#result a{color:var(--plum);font-weight:600}#result ul{margin:4px 0 0;padding-left:20px;font-size:14px}
 .bar{display:flex;gap:12px 22px;align-items:end;padding:12px 24px;flex-wrap:wrap}.bar label{flex:0 1 180px}.bar .file{flex:1 1 250px;min-width:0}.file span{display:block;margin-top:4px;border:1px dashed #a49dae;border-radius:4px;padding:8px 10px;font-weight:400;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.file:hover span{border-color:var(--plum);background:var(--soft)}.file input{position:absolute;opacity:0;width:1px;height:1px}.file input:focus-visible+span{outline:3px solid #8f63c4}
@@ -54,6 +57,7 @@ footer{background:#fff;border-top:1px solid var(--line);box-shadow:0 -4px 14px #
 <label>Organization URL<input id="org" type="text" placeholder="https://dev.azure.com/your-org"></label>
 <label>Work item project<input id="project" type="text"></label>
 <label>PR project<input id="prProjects" type="text" value="OPTIMO"></label>
+<label>External work project<input id="extProject" type="text" placeholder="OPTIMO (leave empty to disable)"></label>
 <label>Read-only token<input id="pat" type="password" autocomplete="off"></label></div>
 <p class="hint" id="patHint">The token stays in memory until you close the app. It is never saved.</p><button id="bConnect">Connect</button></form></section>
 <section class="sheet" id="s2" hidden><h2 class="band">Choose the sprint and team</h2><div class="in"><div class="row"><label>Team<select id="team"></select></label><label>Sprint<select id="sprint"></select></label></div>
@@ -69,14 +73,14 @@ const $=i=>document.getElementById(i),el=(t,p={},...c)=>{const e=Object.assign(d
 const plural=(n,w)=>`${n} ${w}${n==1?"":"s"}`;
 let S={},R=null,sprints=[],members=[],loadedBtn="Load sprint";
 const T=[["goal","Sprint goal recap","Write one goal per line. Short lines look best; keep about as many as your template had."],
-["planned","Planned vs delivered work","Similar tasks for different clients are joined into one row. Meetings, KT and PR review comments start unticked.",[["title","Planned work"],["status","Status"],["who","Who"]]],
+["planned","Planned vs delivered work","Similar tasks for different clients are joined into one row. Meetings, KT and PR review comments start unticked.",[["title","Planned work"],["status","Status"],["who","Who"],["source","Source"]]],
 ["demo","Feature demonstration","Tick the screenshots to show. Screenshots of the same task go on one slide."],
 ["issues","Known issues / limitations","Write Known Issue or Limitation on its own line to make a heading. Leave this empty to hide the slide."],
 ["challenges","Challenges and resolutions","Write Challenge, Impact or Resolution on its own line to make a heading. Leave this empty to hide the slide."],
 ["metrics","Metrics and progress","Choose where the hours come from, then correct any cell. Changing a source resets your edits here.",[["name","Name"],["dev","Dev"],["analysis","Analysis"],["test","Test"],["kt","KT"],["docs","Docs"],["meet","Meet"],["total","Total"]]],
-["bugs","Bugs","A bug goes to a client's own slide when its title names that client, such as SQLD. The rest go to Bugs / Tasks - Assigned.",[["id","ID"],["title","Bug"],["status","Status"],["who","Who"]]],
-["prs","Pending PRs","Grouped on the slide by the heading in the first column.",[["target","Heading"],["id","PR"],["title","Title"],["who","Who"]]],
-["next","Next steps","Work still in Proposed is ticked and carried forward. Work already started is listed unticked. The team lead can edit or add rows.",[["title","Task / feature"],["desc","Description"],["who","Owner"],["priority","Priority"],["date","Delivery date"],["status","State now"]]]];
+["bugs","Bugs","A bug goes to a client's own slide when its title names that client, such as SQLD. The rest go to Bugs / Tasks - Assigned.",[["id","ID"],["title","Bug"],["status","Status"],["who","Who"],["source","Source"]]],
+["prs","Pending PRs","Grouped on the slide by the heading in the first column.",[["target","Heading"],["id","PR"],["title","Title"],["who","Who"],["matched_by","Matched by"],["age","Age (days)"]]],
+["next","Next steps","Unfinished tasks from any sprint. Items in the current or a future sprint, or changed in the last 30 days, start ticked. The team lead can edit or add rows.",[["title","Task / feature"],["desc","Description"],["who","Owner"],["priority","Priority"],["date","Delivery date"],["status","State now"],["sprint","Sprint"],["source","Source"]]]];
 const HOURS=["dev","analysis","test","kt","docs","meet"],ROWS={},rail={},panes={};
 const tone=v=>/^(completed|closed|resolved|done|qa verified)$/i.test(v)?"done":/^(proposed|new|to do|pr pending|re-assigned)$/i.test(v)?"wait":"";
 async function api(p,o){let r;try{r=await fetch(p,{...o,headers:{"X-Sprint-Slides":"1",...(o&&o.headers)}})}catch{throw Error("The app is not running. Start run.bat again, then refresh this page.")}const j=await r.json().catch(()=>({error:"The app did not answer properly. Check the command window."}));if(!r.ok)throw Error(j.error||"Something failed. Check the command window.");return j}
@@ -96,7 +100,7 @@ function table(k,cols,rows){const body=el("tbody"),count=el("span",{className:"h
  const add=r=>{ROWS[k].push(r);const c=el("input",{type:"checkbox",checked:r.on!==false});c.setAttribute("aria-label","Include this row");const cells={},tr=el("tr",{className:r.on===false?"off":""},el("td",{},c));
   for(const[f,h]of cols){const td=el("td",{textContent:r[f]??""}),paint=()=>{if(f=="status")td.dataset.s=tone(td.textContent.trim())};td.contentEditable="plaintext-only";td.setAttribute("aria-label",h);paint();td.onkeydown=e=>{if(e.key=="Enter"){e.preventDefault();td.blur()}};
    td.oninput=()=>{r[f]=td.textContent.trim();paint();if(k=="metrics"&&HOURS.includes(f)){r.total=String(+HOURS.reduce((a,x)=>a+(parseFloat(r[x])||0),0).toFixed(2))||"-";cells.total.textContent=r.total}};cells[f]=td;tr.append(td)}
-  c.onchange=()=>{r.on=c.checked;tr.className=c.checked?"":"off";upd()};r.box=c;r.tr=tr;body.append(tr);upd();return cells};
+  c.onchange=()=>{r.on=c.checked;tr.className=c.checked?"":"off";upd()};r.box=c;r.tr=tr;r.cells=cells;body.append(tr);upd();return cells};
  rows.forEach(add);
  const tick=v=>()=>ROWS[k].forEach(r=>{if(!r.tr.hidden&&r.box.checked!=v)r.box.click()}),b=(t,f)=>el("button",{className:"link",type:"button",textContent:t,onclick:f});
  const tools=el("div",{className:"tools"},b("Tick all",tick(true)),b("Untick all",tick(false)),b("Add a row",()=>{const c=add({on:true})[cols[0][0]];c.focus();c.scrollIntoView({block:"nearest"})}),count);
@@ -110,19 +114,28 @@ function drawPeople(){const nSel=()=>$("nSel").textContent=plural([...staff.keys
  const box=m=>{const c=el("input",{type:"checkbox",value:m.id,checked:checked.has(m.id)});c.onchange=()=>{c.checked?checked.add(m.id):checked.delete(m.id);nSel();stale()};return el("label",{className:"chk"},c,m.name,...(m.count?[el("small",{textContent:plural(m.count,"item")})]:[]))};
  const all=[...staff.values()].sort((a,b)=>a.name.localeCompare(b.name)),group=(t,a)=>a.length?[el("h3",{textContent:t}),el("div",{className:"people"},...a.map(box))]:[];
  $("members").replaceChildren(...group("Has work in this sprint",all.filter(m=>m.count)),...group("No work in this sprint",all.filter(m=>!m.count)));nSel()}
-async function loadPeople(){stale();const t=++turn,d=await post("/api/people",{path:sprints[$("sprint").value].path});if(t!=turn)return;
+async function loadPeople(){stale();const t=++turn,sp=sprints[$("sprint").value];
+ const d=await post("/api/people",{path:sp.path,sprint:sp});if(t!=turn)return;
  staff=new Map(members.map(m=>[m.id,{...m}]));d.people.forEach(p=>staff.set(p.id,p));drawPeople()}
 async function loadTeam(first){const keep=$("sprint").value&&!first?sprints[$("sprint").value].path:null,d=await post("/api/team",{team:$("team").value});sprints=d.sprints;members=d.members;
  $("sprint").replaceChildren(...sprints.map((s,i)=>el("option",{value:i,textContent:`${s.name} (${s.start} to ${s.end})`+(s.current?", current":""),selected:keep?s.path==keep:s.pick})));
  if(first&&(S.members||[]).length)checked=new Set(S.members);else if($("team").value)checked=new Set(members.map(m=>m.id));
  await loadPeople()}
-$("fConnect").onsubmit=e=>{e.preventDefault();run($("bConnect"),"Connecting...",async()=>{const d=await post("/api/connect",{org:$("org").value,project:$("project").value,prProjects:$("prProjects").value,pat:$("pat").value});
+$("fConnect").onsubmit=e=>{e.preventDefault();run($("bConnect"),"Connecting...",async()=>{const d=await post("/api/connect",{org:$("org").value,project:$("project").value,prProjects:$("prProjects").value,extProject:$("extProject").value,pat:$("pat").value});
  $("team").replaceChildren(el("option",{value:"",textContent:"All teams (everyone)"}),...d.teams.map(t=>el("option",{value:t,textContent:t,selected:t==S.team})));await loadTeam(true);$("s2").hidden=false;$("s2").scrollIntoView({block:"start"})})};
 $("team").onchange=()=>run($("bLoad"),"Loading...",()=>loadTeam(false));
 $("sprint").onchange=()=>run($("bLoad"),"Loading...",loadPeople);
 const choose=f=>()=>{checked=new Set([...staff.values()].filter(f).map(m=>m.id));drawPeople();stale()};
 $("all").onclick=choose(()=>true);$("bWork").onclick=choose(m=>m.count);$("none").onclick=choose(()=>false);
 $("bBack").onclick=()=>{const back=$("setup").hidden;$("setup").hidden=!back;$("work").hidden=$("s4").hidden=back;$("bBack").textContent=back?"Back to the slides":"Change sprint or members"};
+/* --- PR grouping helpers --- */
+const PR_GROUP_OPTS=[["branch","Target branch"],["repo","Repository"],["status","Review status"],["developer","Developer"]];
+function prCategoryCounts(mode){const c={};ROWS.prs.forEach(r=>{if(r.on===false)return;const t=(r.targets&&r.targets[mode])||r.target||"";c[t]=(c[t]||0)+1});return c}
+function updatePrCounts(mode,el){const c=prCategoryCounts(mode);const parts=Object.entries(c).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`${k}: ${v}`);el.textContent=parts.join(" · ")||""}
+function applyPrGroupBy(mode,countEl){ROWS.prs.forEach(r=>{if(!r.targets)return;const nv=(r.targets[mode])||r.target;r.target=nv;if(r.cells&&r.cells.target)r.cells.target.textContent=nv});updatePrCounts(mode,countEl)}
+/* --- goal rebuild helpers --- */
+let _goalsServerValue="";
+function showGoalSources(goals,uncovered){const box=$("goal-sources");if(!box)return;const items=goals.map(g=>el("div",{},el("strong",{textContent:`"${g.goal}"`}),el("span",{textContent:` ← ${g.sources.join(" | ")}`})));if(uncovered>0)items.push(el("div",{},el("span",{style:"color:var(--bad)",textContent:`${uncovered} row(s) not covered by any goal`})));box.replaceChildren(...items)}
 /* --- review --- */
 $("bLoad").onclick=e=>run(e.target,"Reading Azure DevOps...",async()=>{
  const sp=sprints[$("sprint").value],who=[...staff.values()].filter(m=>checked.has(m.id)).map(({id,name,guid})=>({id,name,guid})).sort((a,b)=>a.name.localeCompare(b.name));
@@ -132,9 +145,38 @@ $("bLoad").onclick=e=>run(e.target,"Reading Azure DevOps...",async()=>{
   ...(R.warnings.length?[note("Before you generate",R.warnings,"warn")]:[]),...(R.fix.length?[note("Hours to correct in DevOps",R.fix)]:[]),...(R.warnings.length+R.fix.length?[]:[el("p",{textContent:"Nothing needs your attention. Open each slide on the left to review it."})]));
  const n=R.warnings.length+R.fix.length;rail.check.querySelector("small").textContent=n?plural(n,"thing")+" to look at":"All good";
  T.forEach(([k,title,hint,cols],i)=>{let c;
-  if(k=="metrics"&&R.meta.metrics.hours.length){const o=R.meta.metrics,holder=el("div"),sel=a=>el("select",{},...a.map(x=>el("option",{value:x.id,textContent:x.name}))),hs=sel(o.hours),ts=sel(o.types),
-    draw=()=>holder.replaceChildren(table(k,cols,o.rows[hs.value][ts.value].map(r=>({...r}))));hs.onchange=ts.onchange=draw;draw();
-    c=[el("div",{className:"row"},el("label",{},"Hours from",hs),el("label",{},"Dev, Test and other columns from",ts)),holder]}
+  if(k=="goal"){
+   const goalText=el("textarea",{id:"t-goal",value:R.sections.goal.join("\n"),oninput:()=>meta(k)});goalText.setAttribute("aria-labelledby","h-goal");
+   _goalsServerValue=goalText.value;
+   const srcBox=el("div",{className:"goal-sources",id:"goal-sources",hidden:true});
+   const bRebuild=el("button",{type:"button",className:"link",textContent:"Rebuild from planned work",onclick:async()=>{
+    if(goalText.value.trim()&&goalText.value!==_goalsServerValue){if(!confirm("You have edited the goals. Replace with the rebuilt summary?"))return}
+    const ticked=ROWS.planned?ROWS.planned.filter(r=>r.on!==false).map(({box,tr,on,cells,...r})=>r):[];
+    const res=await post("/api/goals",{rows:ticked});
+    goalText.value=res.goals.map(g=>g.goal).join("\n");_goalsServerValue=goalText.value;meta(k);
+    srcBox.hidden=false;showGoalSources(res.goals,res.uncovered)}});
+   c=[goalText,bRebuild,srcBox]}
+  else if(k=="metrics"&&R.meta.metrics.hours.length){
+   const o=R.meta.metrics,holder=el("div"),sel=a=>el("select",{},...a.map(x=>el("option",{value:x.id,textContent:x.name}))),hs=sel(o.hours),ts=sel(o.types);
+   // "Count hours on external items" checkbox
+   const extChk=el("input",{type:"checkbox",id:"chkExtHours"});
+   const extLbl=el("label",{htmlFor:"chkExtHours",style:"font-weight:400;display:flex;gap:8px;align-items:center;font-size:14px"},extChk,"Count hours on external items");
+   extChk.hidden=!o.has_external;extLbl.hidden=!o.has_external;
+   const draw=()=>{const rows_src=extChk.checked?(o.rows_ext||o.rows):o.rows;const hs_src=extChk.checked?(o.hours_ext&&o.hours_ext.length?o.hours_ext:o.hours):o.hours;
+    holder.replaceChildren(table(k,cols,(rows_src[hs.value]||rows_src[Object.keys(rows_src)[0]])[ts.value].map(r=>({...r}))))};
+   hs.onchange=ts.onchange=extChk.onchange=draw;draw();
+   c=[el("div",{className:"row"},el("label",{},"Hours from",hs),el("label",{},"Dev, Test and other columns from",ts)),extLbl,holder]}
+  else if(k=="prs"){
+   const countEl=el("div",{className:"hint",style:"margin-top:4px"});
+   const gbSel=el("select",{},...PR_GROUP_OPTS.map(([v,l])=>el("option",{value:v,textContent:l})));
+   const sortedPrs=[...R.sections.prs].sort((a,b)=>{const ta=(a.targets&&a.targets.branch)||a.target,tb=(b.targets&&b.targets.branch)||b.target;if(ta!==tb)return ta.localeCompare(tb);return (b.age||0)-(a.age||0)});
+   const tbl=table(k,cols,sortedPrs);
+   gbSel.onchange=()=>applyPrGroupBy(gbSel.value,countEl);
+   updatePrCounts("branch",countEl);
+   // "Other active PRs" section (not matched to any team member)
+   const otherPrs=R.sections.other_prs||[];
+   const otherEl=otherPrs.length?el("details",{},el("summary",{style:"cursor:pointer;font-size:14px;color:var(--mut)"},`Other active PRs (${otherPrs.length}, not matched to selected members)`),el("div",{className:"scroll",style:"margin-top:8px"},el("table",{},el("thead",{},el("tr",{},el("th",{textContent:"PR"}),el("th",{textContent:"Title"}),el("th",{textContent:"Created by"}),el("th",{textContent:"Age (days)"}))),el("tbody",{},...otherPrs.map(r=>el("tr",{},el("td",{},el("a",{href:r.url,target:"_blank",textContent:r.id})),el("td",{textContent:r.title}),el("td",{textContent:r.who}),el("td",{textContent:r.age??""}))))))):null;
+   c=[el("div",{className:"row",style:"gap:12px"},el("label",{style:"flex:0 1 240px"},"Group by",gbSel)),countEl,tbl,...(otherEl?[otherEl]:[])];}
   else if(cols)c=[table(k,cols,R.sections[k])];
   else if(k!="demo"){const t=el("textarea",{id:"t-"+k,value:R.sections[k].join("\n"),oninput:()=>meta(k)});t.setAttribute("aria-labelledby","h-"+k);c=[t]}
   else c=[R.images.length?el("div",{className:"pics"},...R.images.map((m,i)=>{const c=el("input",{type:"checkbox",checked:m.on,value:i,className:"pic",onchange:()=>meta(k)}),im=el("img",{src:"/api/image/"+i,alt:"",loading:"lazy"});im.onerror=()=>{c.checked=false;c.disabled=true;im.alt="This image could not be loaded";meta(k)};return el("label",{},im,el("span",{},c,el("span",{style:"display:block;padding:0"},m.caption,el("small",{textContent:"From "+m.source}))))})):el("p",{textContent:"No screenshots found. Attach them to the work item or paste them into the PR description, then load the sprint again."})];
@@ -146,11 +188,11 @@ $("bLoad").onclick=e=>run(e.target,"Reading Azure DevOps...",async()=>{
 const tplName=n=>$("tplName").textContent=n||"Choose last sprint's finished deck";
 $("tpl").onchange=()=>tplName($("tpl").files[0]?.name||S.template);
 $("bGen").onclick=e=>run(e.target,"Generating...",async()=>{const sections={};
- for(const[k,,,cols]of T)if(cols)sections[k]=ROWS[k].filter(r=>r.on!==false&&cols.some(c=>r[c[0]])).map(({box,tr,on,...r})=>r);else if(k!="demo"){const v=$("t-"+k).value.trim();sections[k]=v?v.split("\n").map(x=>x.trim()).filter(x=>x||k!="goal"):[]}
+ for(const[k,,,cols]of T)if(cols)sections[k]=ROWS[k].filter(r=>r.on!==false&&cols.some(c=>r[c[0]])).map(({box,tr,on,cells,targets,_targets,...r})=>r);else if(k!="demo"){const v=$("t-"+k)?.value?.trim()||"";sections[k]=v?v.split("\n").map(x=>x.trim()).filter(x=>x||k!="goal"):[]}
  const o={date:$("pdate").value,by:$("pby").value,sections,images:[...document.querySelectorAll(".pic:checked")].map(x=>+x.value)};
  const f=new FormData();f.append("options",JSON.stringify(o));const file=$("tpl").files[0];if(file)f.append("template",file);
  const d=await api("/api/generate",{method:"POST",body:f});if(file){S.template=file.name}
  $("result").replaceChildren(el("div",{className:"tools"},el("strong",{textContent:d.name+" is downloaded"}),el("a",{href:"/api/download",textContent:"Download again"}),el("button",{className:"link",type:"button",textContent:"Close",onclick:()=>$("result").hidden=true})),...(d.log.length?[el("ul",{},...d.log.map(x=>el("li",{textContent:x})))]:[]));$("result").hidden=false;location.href="/api/download"});
-api("/api/settings").then(s=>{S=s;$("org").value=s.org||"";$("project").value=s.project||"";if(s.prProjects)$("prProjects").value=s.prProjects;tplName(s.template||(s.hasTemplate?"Your saved template":""));
+api("/api/settings").then(s=>{S=s;$("org").value=s.org||"";$("project").value=s.project||"";if(s.prProjects)$("prProjects").value=s.prProjects;if(s.extProject!==undefined)$("extProject").value=s.extProject||"";tplName(s.template||(s.hasTemplate?"Your saved template":""));
  if(s.demo){$("demo").hidden=false;$("patHint").textContent="This is sample data. Leave the token empty and connect. For your real sprints, close this and start run.bat."}else if(s.hasToken)$("pat").placeholder="Using AZDO_PAT"}).catch(e=>{$("err").textContent=e.message;$("err").hidden=false});
 </script></body></html>
