@@ -227,8 +227,8 @@ def generate():
     if not tpl_path:
         raise ValueError(tpl_msg)
 
-    if not b.get("date") or not b.get("by", "").strip():
-        raise ValueError("Enter the presentation date and who is presenting.")
+    if not b.get("date") or not b.get("by", "").strip() or not b.get("team", "").strip():
+        raise ValueError("Enter the presentation date, who is presenting, and the team name.")
     log, shots = [], {}
     for n in b["images"]:
         meta = r["images"][int(n)]
@@ -240,7 +240,7 @@ def generate():
     sections = {k: b["sections"].get(k, []) for k in deck.NAMES if k != "demo"}
     sections["demo"] = list(shots.items())
     sp = r["sprint"]
-    cover = {"sprint": sp, "date": b["date"], "by": b["by"].strip()}
+    cover = {"sprint": sp, "date": b["date"], "by": b["by"].strip(), "team": b.get("team", "").strip()}
     out = DATA / "output"
     out.mkdir(parents=True, exist_ok=True)
     name = re.sub(r"[^\w .-]", "_", f"{sp['name']} Review") + ".pptx"

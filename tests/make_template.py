@@ -8,7 +8,7 @@ from pptx.util import Inches as I, Pt
 
 OLD = "OLDTEXT"
 
-def make(path):
+def make(path, team_name="Team Anushan"):
     p = Presentation(); p.slide_width, p.slide_height = I(20), I(11.25)
     def text(s, paras, x, y, w, h, size=24, bold=False):
         tf = s.shapes.add_textbox(I(x), I(y), I(w), I(h)).text_frame; tf.word_wrap = True
@@ -31,8 +31,12 @@ def make(path):
             for c, v in enumerate(row):
                 x = t.cell(r, c).text_frame.paragraphs[0].add_run(); x.text = v; x.font.size = Pt(20)
                 if r == 0: x.font.color.rgb = RGBColor(200, 90, 30)
+    # Cover slide: labels first, then team name box so dump()[0] still gives the labels
     s = p.slides.add_slide(p.slide_layouts[6])
     text(s, [["Sprint Number: ", "96"], ["Date: ", "\xa0", "21", ".", "12.2026"], ["Presented By : ", "\xa0", OLD]], 2, 6, 10, 2)
+    if team_name is not None:
+        # Three runs: leading space, the name, trailing space — all 37.5 pt, ~5.6 inches wide
+        text(s, [[" ", team_name, " "]], 2, 3, 5.6, 1, 37.5)
     text(slide("AGENDA"), ["1. Sprint Goal Recap", "2. Next Steps"], 1, 3, 10, 4)
     s = slide("SPRINT GOAL RECAP"); text(s, [f"{OLD} a goal that is about this long {n}" for n in range(8)], 2, 2, 16, 6)
     text(s, [[" ", "START:\xa0 ", "14.12.2026"], ["END :", "\xa018.12.2026"]], 2, 9, 5, 1)
@@ -52,6 +56,9 @@ def make(path):
     table(slide("Bugs / Tasks - Assigned"), [["Issue ID", "Bug", "Status"], ["Bug 1", OLD, "Active"]], [3, 12, 2])
     for n in range(2): text(slide("PR- Pending"), [("Target to old", True, None), [("Pull Request 80144", False, link + "?" + OLD), f": {OLD}"]], 1, 2, 17, 6, 18)
     table(slide("Next Steps"), [["Task / Feature", "Description", "Owner", "Priority", "Delivery date"], [OLD, "", "EveryOne", "High", "25/12/2026"]], [5, 6, 2, 2, 2])
-    text(p.slides.add_slide(p.slide_layouts[6]), "THANK YOU", 5, 4, 8, 2)
+    # Last slide: big thank-you heading + a line that mentions "team" but must not be touched
+    s_last = p.slides.add_slide(p.slide_layouts[6])
+    text(s_last, "THANK YOU", 5, 4, 8, 2)
+    text(s_last, "A big Thank you to the entire team", 1, 6, 16, 1)
     p.save(path)
 if __name__ == "__main__": make(sys.argv[1])

@@ -518,6 +518,58 @@ def fill_labels(prs, sprint, presented_on, presented_by):
     return found
 
 
+# ---------- team name on the cover ----------
+def fill_team_name(prs, team):
+    """Find the team-name text box on the first slide and write *team* into it.
+
+    Criteria for the box: exactly one paragraph, whole text (stripped) is under
+    40 characters, and the first or last word is 'team' (case-insensitive).
+
+    Only the run that holds the name is changed; space runs and all formatting
+    are preserved.  If the name does not fit on one line the run's font size is
+    reduced in 0.5 pt steps, but never below 60 % of the original.
+
+    Returns a log note (str) if the box could not be found unambiguously.
+    """
+    if not team:
+        return ""
+    slide = prs.slides[0]
+    candidates = []
+    for sh in texts(slide):
+        tf = sh.text_frame
+        if len(tf.paragraphs) != 1:
+            continue
+        whole = tf.text.strip()
+        if not whole or len(whole) >= 40:
+            continue
+        words = whole.split()
+        if words[0].lower() != "team" and words[-1].lower() != "team":
+            continue
+        candidates.append(sh)
+    if not candidates:
+        return "Cover: no team name box found; the team name was not written."
+    if len(candidates) > 1:
+        return ("Cover: more than one team name box found; "
+                "the team name was not written.")
+    sh = candidates[0]
+    p = sh.text_frame.paragraphs[0]._p
+    name_run = next((r for r in runs_of(p) if rtext(r).strip()), None)
+    if name_run is None:
+        return "Cover: team name run is empty; the team name was not written."
+    name_run.find(qn("a:t")).text = team
+    # Reduce font size if the name does not fit on one line (down to 60 % floor)
+    rpr = name_run.find(qn("a:rPr"))
+    if rpr is not None and rpr.get("sz"):
+        orig_sz = int(rpr.get("sz"))          # hundredths of a point
+        min_sz = max(1, orig_sz * 6 // 10)   # 60 % floor
+        sz = orig_sz
+        while lines_needed(team, sh.width, sz / 100) > 1 and sz - 50 >= min_sz:
+            sz -= 50                           # step: 0.5 pt = 50 hundredths
+        if sz != orig_sz:
+            rpr.set("sz", str(sz))
+    return ""
+
+
 # ---------- main ----------
 def build(template, sec, cover, out):
     """sec: goal/issues/challenges = [line], planned/metrics/bugs/next = [row dict], prs = [row dict],
@@ -673,6 +725,9 @@ def build(template, sec, cover, out):
     for k, label in (("number", "Sprint Number:"), ("date", "Date:"), ("by", "Presented By:")):
         if k not in found:
             log.append(f"Cover: no text starting with '{label}' found, so it was not filled.")
+    note = fill_team_name(prs, cover.get("team", ""))
+    if note:
+        log.append(note)
     # PowerPoint sections list slide ids; stale ids would trigger a repair prompt
     for ext in list(prs.part._element.iter(qn("p:ext"))):
         if any(c.tag.endswith("}sectionLst") for c in ext):

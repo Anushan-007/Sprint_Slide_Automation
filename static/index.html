@@ -66,7 +66,7 @@ footer{background:#fff;border-top:1px solid var(--line);box-shadow:0 -4px 14px #
 <div id="work" hidden><nav id="rail" aria-label="Slides"></nav><main id="body"></main></div>
 <footer id="s4" hidden><div id="result" aria-live="polite" hidden></div><div class="bar">
 <span id="tplInfo"><span id="tplOk">Template: <strong id="tplName"></strong> <a href="/api/template">Download template</a></span><span id="tplErr" hidden></span><button id="bCheck" type="button" class="link" hidden>Check again</button></span>
-<label>Presentation date<input id="pdate" type="date"></label><label>Presented by<input id="pby" type="text" list="who" autocomplete="off"><datalist id="who"></datalist></label>
+<label>Presentation date<input id="pdate" type="date"></label><label>Presented by<input id="pby" type="text" list="who" autocomplete="off"><datalist id="who"></datalist></label><label>Team name<input id="pteam" type="text" autocomplete="off"></label>
 <button id="bGen">Generate slides</button></div></footer>
 <script>
 const $=i=>document.getElementById(i),el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e};
@@ -140,7 +140,7 @@ function showGoalSources(goals,uncovered){const box=$("goal-sources");if(!box)re
 $("bLoad").onclick=e=>run(e.target,"Reading Azure DevOps...",async()=>{
  const sp=sprints[$("sprint").value],who=[...staff.values()].filter(m=>checked.has(m.id)).map(({id,name,guid})=>({id,name,guid})).sort((a,b)=>a.name.localeCompare(b.name));
  R=await post("/api/load",{sprint:sp,members:who});
- $("pdate").value=R.meta.date;$("who").replaceChildren(...R.meta.names.map(n=>el("option",{value:n})));$("rail").replaceChildren();$("body").replaceChildren();for(const x of[rail,panes,ROWS])for(const k in x)delete x[k];
+ $("pdate").value=R.meta.date;$("pteam").value=$("team").value;$("who").replaceChildren(...R.meta.names.map(n=>el("option",{value:n})));$("rail").replaceChildren();$("body").replaceChildren();for(const x of[rail,panes,ROWS])for(const k in x)delete x[k];
  addPane("check",0,"Check first","",el("dl",{className:"stats"},...R.stats.map(([v,l])=>el("div",{},el("dt",{textContent:l}),el("dd",{textContent:v})))),
   ...(R.warnings.length?[note("Before you generate",R.warnings,"warn")]:[]),...(R.fix.length?[note("Hours to correct in DevOps",R.fix)]:[]),...(R.warnings.length+R.fix.length?[]:[el("p",{textContent:"Nothing needs your attention. Open each slide on the left to review it."})]));
  const n=R.warnings.length+R.fix.length;rail.check.querySelector("small").textContent=n?plural(n,"thing")+" to look at":"All good";
@@ -191,7 +191,7 @@ $("bCheck").onclick=async()=>{$("bCheck").disabled=true;$("bCheck").textContent=
 /* --- generate --- */
 $("bGen").onclick=e=>run(e.target,"Generating...",async()=>{const sections={};
  for(const[k,,,cols]of T)if(cols)sections[k]=ROWS[k].filter(r=>r.on!==false&&cols.some(c=>r[c[0]])).map(({box,tr,on,cells,targets,_targets,...r})=>r);else if(k!="demo"){const v=$("t-"+k)?.value?.trim()||"";sections[k]=v?v.split("\n").map(x=>x.trim()).filter(x=>x||k!="goal"):[]}
- const o={date:$("pdate").value,by:$("pby").value,sections,images:[...document.querySelectorAll(".pic:checked")].map(x=>+x.value)};
+ const o={date:$("pdate").value,by:$("pby").value,team:$("pteam").value,sections,images:[...document.querySelectorAll(".pic:checked")].map(x=>+x.value)};
  const f=new FormData();f.append("options",JSON.stringify(o));
  const d=await api("/api/generate",{method:"POST",body:f});
  $("result").replaceChildren(el("div",{className:"tools"},el("strong",{textContent:d.name+" is downloaded"}),el("a",{href:"/api/download",textContent:"Download again"}),el("button",{className:"link",type:"button",textContent:"Close",onclick:()=>$("result").hidden=true})),...(d.log.length?[el("ul",{},...d.log.map(x=>el("li",{textContent:x})))]:[]));$("result").hidden=false;location.href="/api/download"});

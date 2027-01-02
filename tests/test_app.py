@@ -41,18 +41,18 @@ def loaded_ext():
     assert d.status_code == 200, d.json
     return c, t, d.json
 
-def gen(c, d, tpl=None, images=None, **sections):
+def gen(c, d, tpl=None, images=None, team="Booking Team", make_kw=None, **sections):
     # Place the template in TDIR (overwriting any previous file)
     tpl_dest = TDIR / "t.pptx"
     if tpl is None:
-        make(tpl_dest)
+        make(tpl_dest, **(make_kw or {}))
     else:
         shutil.copy2(str(tpl), str(tpl_dest))
     # Mirror what index.html sends: only deck.NAMES keys, excluding "demo" (built from screenshots)
     sec = {k: [r for r in v if not isinstance(r, dict) or r.get("on", True)]
            for k, v in copy.deepcopy(d["sections"]).items()
            if k in deck.NAMES and k != "demo"} | sections
-    o = dict(date="2026-12-28", by="Asha", sections=sec, images=[i for i, m in enumerate(d["images"]) if m["on"]] if images is None else images)
+    o = dict(date="2026-12-28", by="Asha", team=team, sections=sec, images=[i for i, m in enumerate(d["images"]) if m["on"]] if images is None else images)
     r = c.post("/api/generate", data={"options": json.dumps(o)}, headers=H)
     assert r.status_code == 200, r.json
     raw = c.get("/api/download").data
@@ -110,7 +110,7 @@ def test_labels(loaded):
     g = "\n".join(dump(find(p, "SPRINT GOAL RECAP")[0])); assert f(sp["start"]) in g and f(sp["end"]) in g
 
 def test_date_and_presenter_required(loaded):
-    r = loaded[0].post("/api/generate", data={"options": json.dumps(dict(date="", by="", sections={}, images=[]))}, headers=H)
+    r = loaded[0].post("/api/generate", data={"options": json.dumps(dict(date="", by="", team="", sections={}, images=[]))}, headers=H)
     assert r.status_code == 400 and "presenting" in r.json["error"]
 
 def test_bugs_go_to_their_client(loaded):
@@ -694,6 +694,115 @@ def test_goals_wording_different_subjects():
     assert "fix" in dash["goal"].lower() or "loading" in dash["goal"].lower()
     assert len(notif["goal"]) <= 80
     assert len(dash["goal"]) <= 80
+
+# ── Team name on the cover ────────────────────────────────────────────────────
+
+def _cover_team_box(slide):
+    """Return the team-name shape on the cover, or None.
+
+    Identifies the box by structure (1 paragraph, short text) rather than
+    content, so it works both before and after the team name is replaced.
+    """
+    for sh in slide.shapes:
+        if not sh.has_text_frame:
+            continue
+        tf = sh.text_frame
+        if len(tf.paragraphs) != 1:
+            continue
+        whole = tf.text.strip()
+        if not whole or len(whole) >= 40:
+            continue
+        return sh
+    return None
+
+def test_team_name_replaced(loaded):
+    """The team name on the cover slide is replaced with the selected team."""
+    _, p, _ = gen(loaded[0], loaded[2], team="Developers")
+    box = _cover_team_box(p.slides[0])
+    assert box is not None, "team name box not found on cover"
+    assert box.text_frame.text.strip() == "Developers"
+
+def test_team_name_formatting_unchanged(loaded):
+    """Space runs and font size are preserved when the name is short."""
+    from pptx.util import Pt
+    _, p, _ = gen(loaded[0], loaded[2], team="Developers")
+    box = _cover_team_box(p.slides[0])
+    assert box is not None
+    para = box.text_frame.paragraphs[0]
+    runs = para.runs
+    # Three runs: space, name, space
+    assert len(runs) == 3
+    assert runs[0].text == " " and runs[2].text == " "
+    assert runs[1].text == "Developers"
+    # Original 37.5 pt size preserved for a short name
+    assert runs[1].font.size == Pt(37.5)
+
+def test_thank_you_slide_unchanged(loaded):
+    """The 'Thank you to the entire team' line on the last slide is not modified."""
+    _, p, _ = gen(loaded[0], loaded[2], team="New Team")
+    last = p.slides[-1]
+    all_text = " ".join(sh.text_frame.text for sh in last.shapes if sh.has_text_frame)
+    assert "entire team" in all_text.lower(), "thank-you line must survive"
+    assert "New Team" not in all_text, "team name must not appear on the last slide"
+
+def test_x_team_form(loaded):
+    """'X Team' form (team word at the end) is found and replaced."""
+    tpl = TMP / "x_team.pptx"
+    make(tpl, team_name="Anushan Team")
+    _, p, _ = gen(loaded[0], loaded[2], tpl=tpl, team="Developers")
+    box = _cover_team_box(p.slides[0])
+    assert box is not None
+    assert box.text_frame.text.strip() == "Developers"
+
+def test_long_team_name_fits_one_line(loaded):
+    """A name too wide at 37.5 pt is shrunk to fit one line, but not below 60 %."""
+    from pptx.util import Pt
+    import deck as dk
+    long_name = "Digital Platform Engineering Team"   # 32 chars; wraps at 37.5 pt
+    _, p, _ = gen(loaded[0], loaded[2], team=long_name)
+    box = _cover_team_box(p.slides[0])
+    assert box is not None
+    name_run = next(r for r in box.text_frame.paragraphs[0].runs if r.text.strip())
+    sz_emu = name_run.font.size
+    assert sz_emu is not None, "run font size must be set"
+    pt = sz_emu / 12700
+    assert pt < 37.5, "font size must be reduced for a long name"
+    assert pt >= 37.5 * 0.6 - 0.1, "font size must not go below 60 % of original"
+    assert dk.lines_needed(long_name, box.width, pt) == 1, "text must fit on one line"
+
+def test_edited_team_name(loaded):
+    """A team name typed by the user (not from the dropdown) is written to the cover."""
+    _, p, _ = gen(loaded[0], loaded[2], team="Custom Sprint Team")
+    box = _cover_team_box(p.slides[0])
+    assert box is not None
+    assert box.text_frame.text.strip() == "Custom Sprint Team"
+
+def test_empty_team_returns_400(loaded):
+    """Submitting an empty team name returns HTTP 400 with a message mentioning the team."""
+    c = loaded[0]
+    r = c.post("/api/generate",
+               data={"options": json.dumps(dict(date="2026-12-28", by="Asha",
+                                                team="", sections={}, images=[]))},
+               headers=H)
+    assert r.status_code == 400
+    assert "team" in r.json["error"].lower()
+
+def test_no_team_box_gives_note(loaded):
+    """When the template has no team name box the log contains a note about it."""
+    log, _, _ = gen(loaded[0], loaded[2], make_kw={"team_name": None})
+    assert any("team" in m.lower() and "not" in m.lower() for m in log), \
+        f"expected a 'team name not written' note; got: {log}"
+
+def test_generated_deck_as_template_team(loaded):
+    """A generated deck used as the next sprint's template still gets its team name replaced."""
+    c, _, d = loaded
+    _, _, raw = gen(c, d, team="Booking Team")
+    gen_tpl = TMP / "gen_team.pptx"
+    gen_tpl.write_bytes(raw)
+    _, p2, _ = gen(c, d, tpl=gen_tpl, team="New Team")
+    box = _cover_team_box(p2.slides[0])
+    assert box is not None, "team name box must be present in deck generated from generated template"
+    assert box.text_frame.text.strip() == "New Team"
 
 # ── Issue 1: sprint_people must not double-count a linked external item ───────
 
@@ -1651,7 +1760,7 @@ def test_template_replaced_between_generates(loaded):
     sec = {k: [r for r in v if not isinstance(r, dict) or r.get("on", True)]
            for k, v in copy.deepcopy(d["sections"]).items()
            if k in deck.NAMES and k != "demo"}
-    o = dict(date="2026-12-28", by="Asha", sections=sec, images=[])
+    o = dict(date="2026-12-28", by="Asha", team="Booking Team", sections=sec, images=[])
     def _check():
         # First generate with first.pptx
         make(repdir / "first.pptx")
@@ -1716,7 +1825,7 @@ def test_upload_ignored(loaded):
     sec = {k: [r for r in v if not isinstance(r, dict) or r.get("on", True)]
            for k, v in copy.deepcopy(d["sections"]).items()
            if k in deck.NAMES and k != "demo"}
-    o = dict(date="2026-12-28", by="Asha", sections=sec, images=[])
+    o = dict(date="2026-12-28", by="Asha", team="Booking Team", sections=sec, images=[])
     # Post with a file upload — must be ignored; generate succeeds using folder template
     r = c.post("/api/generate",
                data={"options": json.dumps(o),
