@@ -149,12 +149,13 @@ $("bLoad").onclick=e=>run(e.target,"Reading Azure DevOps...",async()=>{
    const goalText=el("textarea",{id:"t-goal",value:R.sections.goal.join("\n"),oninput:()=>meta(k)});goalText.setAttribute("aria-labelledby","h-goal");
    _goalsServerValue=goalText.value;
    const srcBox=el("div",{className:"goal-sources",id:"goal-sources",hidden:true});
-   const bRebuild=el("button",{type:"button",className:"link",textContent:"Rebuild from planned work",onclick:async()=>{
+   const bRebuild=el("button",{type:"button",className:"link",style:"justify-self:start",textContent:"Rebuild from planned work",onclick:async()=>{
     if(goalText.value.trim()&&goalText.value!==_goalsServerValue){if(!confirm("You have edited the goals. Replace with the rebuilt summary?"))return}
     const ticked=ROWS.planned?ROWS.planned.filter(r=>r.on!==false).map(({box,tr,on,cells,...r})=>r):[];
     const res=await post("/api/goals",{rows:ticked});
     goalText.value=res.goals.map(g=>g.goal).join("\n");_goalsServerValue=goalText.value;meta(k);
     srcBox.hidden=false;showGoalSources(res.goals,res.uncovered)}});
+   if(R.goalSources&&R.goalSources.length){srcBox.hidden=false;showGoalSources(R.goalSources,R.goalUncovered||0)}
    c=[goalText,bRebuild,srcBox]}
   else if(k=="metrics"&&R.meta.metrics.hours.length){
    const o=R.meta.metrics,holder=el("div"),sel=a=>el("select",{},...a.map(x=>el("option",{value:x.id,textContent:x.name}))),hs=sel(o.hours),ts=sel(o.types);

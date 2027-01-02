@@ -157,6 +157,16 @@ def load():
     r = report.build(c, b["sprint"], b["members"], count_ext_hours=count_ext)
     STATE.update(report=r, cache={})
     save(members=[m["id"] for m in b["members"]])
+    # Replace raw goal titles with summarised goals; include sources for immediate display
+    ticked = [row for row in r["sections"]["planned"] if row.get("on") is not False]
+    if ticked:
+        goal_data, goal_uncovered = goals_mod.summarise_goals(ticked)
+        r["sections"]["goal"] = [g["goal"] for g in goal_data]
+        r["goalSources"] = goal_data
+        r["goalUncovered"] = goal_uncovered
+    else:
+        r["goalSources"] = []
+        r["goalUncovered"] = 0
     return jsonify({**r, "images": [{k: v for k, v in i.items() if k != "url"} for i in r["images"]]})
 
 

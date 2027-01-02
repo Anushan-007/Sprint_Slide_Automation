@@ -569,6 +569,132 @@ def test_goals_api_endpoint(loaded):
     assert len(data["goals"]) == 1
     assert data["goals"][0]["goal"].startswith("Theme")
 
+# ── Goals grouping fixes ──────────────────────────────────────────────────────
+
+def test_goals_plural_singular_match():
+    """Plural and singular forms of the same word group together (extra/extras)."""
+    rows = [
+        row("Improve how the Widget list is sorted"),
+        row("Fix the broken Widget filters"),
+        row("Add search to the Widgets table"),     # 'Widgets' → stem 'Widget'
+    ]
+    goals, uncovered = goals_mod.summarise_goals(rows)
+    assert len(goals) == 1, f"Expected 1 goal, got {len(goals)}: {[g['goal'] for g in goals]}"
+    assert uncovered == 0
+    assert "widget" in goals[0]["goal"].lower()
+
+def test_goals_stem_merges_prefix_and_word_items():
+    """A no-prefix item about the same subject as a prefix group merges into it."""
+    rows = [
+        row("Reports: fix export error"),
+        row("Reports \u2014 update filters"),
+        row("Improve Report generation speed"),   # no separator, but 'Report' stem matches 'Reports'
+    ]
+    goals, uncovered = goals_mod.summarise_goals(rows)
+    assert len(goals) == 1, f"Expected 1 goal, got {len(goals)}: {[g['goal'] for g in goals]}"
+    assert uncovered == 0
+    assert len(goals[0]["sources"]) == 3
+    assert "report" in goals[0]["goal"].lower()
+
+def test_goals_canonical_proper_noun_used():
+    """The goal uses the capitalised form of a proper noun when available."""
+    rows = [
+        row("Set up the Billing portal connection"),
+        row("Fix Billing portal access issue"),
+        row("Test the Billing portal login"),
+    ]
+    goals, uncovered = goals_mod.summarise_goals(rows)
+    assert uncovered == 0
+    # 'Billing' appears capitalised in originals; goal must not be all-lowercase
+    assert goals[0]["goal"][0].isupper()
+    assert "billing" in goals[0]["goal"].lower()
+
+def test_goals_different_separators_same_subject():
+    """Items with colon and dash separators sharing the same prefix word form one group."""
+    rows = [
+        row("Portal: fix login"),
+        row("Portal \u2014 update dashboard"),
+        row("Portal \u2014 add search"),
+    ]
+    goals, uncovered = goals_mod.summarise_goals(rows)
+    assert len(goals) == 1
+    assert uncovered == 0
+    assert "portal" in goals[0]["goal"].lower()
+
+def test_goals_invented_pairs_group_correctly():
+    """Invented titles with two clear subjects produce two grouped goals covering all rows."""
+    rows = [
+        row("Cut API round-trips on Widget Catalog page"),
+        row("Widget List \u2014 Add Client-Side Paging"),
+        row("Study server vs browser paging for Widget catalog"),
+        row("Create a staging FileStore site and link the Logic App"),
+        row("Repair FileStore connection so the Logic App fires on schedule"),
+        row("Diagnose FileStore sync errors and alerts in staging"),
+    ]
+    goals, uncovered = goals_mod.summarise_goals(rows)
+    assert len(goals) == 2, f"Expected 2 goals, got {len(goals)}: {[g['goal'] for g in goals]}"
+    assert uncovered == 0
+    low = [g["goal"].lower() for g in goals]
+    assert any("widget" in g for g in low), "Expected a Widget goal"
+    assert any("filestore" in g for g in low), "Expected a FileStore goal"
+    assert all(len(g["sources"]) == 3 for g in goals)
+
+def test_goals_wording_format():
+    """Each goal reads '{Subject}: {point}, {point}[, {point}]'.
+    Points are short verb phrases; the subject word is not repeated inside them."""
+    rows = [
+        row("Extras: Reduce unnecessary API calls on the booking page"),
+        row("Extras: Add client-side pagination for all tables"),
+        row("SharePoint: Set up a test library"),
+        row("SharePoint: Fix integration"),
+        row("SharePoint: Fix failure alerts"),
+    ]
+    goals, uncovered = goals_mod.summarise_goals(rows)
+    assert uncovered == 0
+    assert len(goals) == 2
+    extras = next(g for g in goals if g["goal"].startswith("Extras"))
+    sp = next(g for g in goals if g["goal"].startswith("SharePoint"))
+    # Format: "Subject: point, point"
+    assert ": " in extras["goal"] and "," in extras["goal"]
+    assert ": " in sp["goal"] and "," in sp["goal"]
+    # Key words from the actual points must appear
+    assert "api" in extras["goal"].lower()
+    assert "pagination" in extras["goal"].lower() or "paging" in extras["goal"].lower()
+    # "Extras" / "SharePoint" must not appear inside the points themselves
+    assert extras["goal"].count("Extras") == 1  # subject only
+    assert sp["goal"].count("SharePoint") == 1  # subject only
+    # SharePoint points: set up, fix
+    sp_lower = sp["goal"].lower()
+    assert "set up" in sp_lower or "test library" in sp_lower
+    assert "fix" in sp_lower
+    assert len(extras["goal"]) <= 80
+    assert len(sp["goal"]) <= 80
+
+def test_goals_wording_different_subjects():
+    """The subject always comes from the actual sprint titles — never hard-coded.
+    A sprint with completely different subjects must produce the correct subject names."""
+    rows = [
+        row("Notifications: send email on order dispatch"),
+        row("Notifications: retry failed deliveries for 24 hours"),
+        row("Dashboard: add weekly summary chart"),
+        row("Dashboard: fix slow loading of metrics"),
+    ]
+    goals, uncovered = goals_mod.summarise_goals(rows)
+    assert uncovered == 0
+    assert len(goals) == 2
+    notif = next(g for g in goals if "Notification" in g["goal"])
+    dash = next(g for g in goals if "Dashboard" in g["goal"])
+    # Format: Subject: point, point
+    assert ": " in notif["goal"] and "," in notif["goal"]
+    assert ": " in dash["goal"] and "," in dash["goal"]
+    # Points contain meaningful verb phrases
+    assert "send" in notif["goal"].lower() or "email" in notif["goal"].lower()
+    assert "retry" in notif["goal"].lower() or "deliveries" in notif["goal"].lower()
+    assert "add" in dash["goal"].lower() or "chart" in dash["goal"].lower()
+    assert "fix" in dash["goal"].lower() or "loading" in dash["goal"].lower()
+    assert len(notif["goal"]) <= 80
+    assert len(dash["goal"]) <= 80
+
 # ── Issue 1: sprint_people must not double-count a linked external item ───────
 
 def test_sprint_people_dedup_linked_external():

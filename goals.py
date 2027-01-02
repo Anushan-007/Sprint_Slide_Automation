@@ -25,6 +25,10 @@ _PREP = frozenset({
     "of", "on", "in", "at", "for", "with", "by", "from", "to", "into",
     "about", "between", "during", "against", "across",
 })
+# Words that terminate a point phrase when found at position >= 2
+_CUT_AFTER = frozenset({"on", "in", "so", "to", "from", "for", "with", "of", "when"})
+# Verbs that signal an analysis/investigation point (go last, dropped first)
+_ANALYZE_VERB = re.compile(r'^(analyz|investigat|diagnos|study|research|explor)', re.I)
 
 
 def _clean(title: str) -> str:
@@ -63,25 +67,19 @@ def _important(text: str) -> list:
     return [w for w in words if w not in _STOP and w not in _GENERIC]
 
 
-def _detail_short(detail: str) -> str:
-    """Compress a detail phrase to 'verb keyword'.
-    Rule: take the first word (verb), then the last non-preposition word
-    among the second and third words.
-    e.g. 'Restrict editing of prices' -> 'restrict editing'
-         'Validate overlapping periods' -> 'validate periods'
-         'Verify rollback on saves'    -> 'verify rollback'
-    """
-    words = detail.split()
-    if not words:
-        return ''
-    verb = words[0].lower()
-    obj = None
-    for w in words[1:3]:
-        if w.lower() not in _PREP:
-            obj = w.lower()
-    if obj and obj != verb:
-        return f'{verb} {obj}'
-    return verb
+def _stem(word: str) -> str:
+    """Strip one trailing 's' so extras/extra, pages/page etc. group as one subject."""
+    if word.endswith('s') and len(word) > 3:
+        return word[:-1]
+    return word
+
+
+def _find_cap(stem: str, title: str) -> str:
+    """Return first word in title whose stem matches and starts with a capital letter, else ''."""
+    for w in re.findall(r'\b[a-zA-Z]+\b', title):
+        if w[0].isupper() and _stem(w.lower()) == stem:
+            return w
+    return ''
 
 
 def _shorten(text: str, max_len: int = 80) -> str:
@@ -90,6 +88,72 @@ def _shorten(text: str, max_len: int = 80) -> str:
         return text
     cut = text[:max_len].rsplit(' ', 1)[0]
     return cut.rstrip(' ,;:–—')
+
+
+def _make_point(phrase: str, subj_stems: set) -> str:
+    """Derive a short verb-phrase point from a cleaned, prefix-stripped phrase.
+
+    1. Cut at the first cut-word found at word index >= 2.
+       'and + verb' also cuts, unless the verb is 'fix' ('and fix' is protected).
+    2. Remove words whose stem matches any element of subj_stems.
+    3. Lower-case the first character; preserve inner capitalisation.
+    Returns '' when the result would be empty.
+    """
+    words = phrase.split()
+    if not words:
+        return ""
+    cut = len(words)
+    for i in range(2, len(words)):
+        w = words[i].lower()
+        if w == "and" and i + 1 < len(words):
+            nxt = words[i + 1].lower()
+            # and + verb cuts, but "and fix" is protected
+            if nxt != "fix" and nxt not in _STOP and nxt not in _PREP and len(nxt) > 2:
+                cut = i
+                break
+        elif w in _CUT_AFTER:
+            cut = i
+            break
+    kept = [w for w in words[:cut] if _stem(w.lower()) not in subj_stems]
+    result = " ".join(kept).strip()
+    if not result:
+        return ""
+    return result[0].lower() + result[1:]
+
+
+def _goal_line(subject: str, details: list, subj_stems: set) -> str:
+    """Build 'Subject: point[, point[, point]]', hard limit 80 chars, whole points only.
+
+    Analyze/investigate points go last and are dropped first when space is tight.
+    Returns '' when no good point can be extracted.
+    """
+    regular: list = []
+    analyze: list = []
+    seen: set = set()
+    for d in details:
+        p = _make_point(d, subj_stems)
+        if not p or p in seen:
+            continue
+        seen.add(p)
+        if _ANALYZE_VERB.match(p):
+            analyze.append(p)
+        else:
+            regular.append(p)
+    candidates = regular + analyze
+    if not candidates:
+        return ""
+    prefix = f"{subject}: "
+    # First point may itself be long — shorten it to fit within 80 chars
+    p0 = _shorten(candidates[0], max(1, 80 - len(prefix)))
+    if not p0:
+        return ""
+    line = prefix + p0
+    for p in candidates[1:]:
+        ext = line + ", " + p
+        if len(ext) > 80:
+            break
+        line = ext
+    return line
 
 
 def summarise_goals(rows: list, limit: int = 6):
@@ -111,8 +175,8 @@ def summarise_goals(rows: list, limit: int = 6):
         items.append({'row': r, 'ctitle': ctitle, 'theme': theme, 'detail': detail})
 
     # ── Step 2: group by prefix theme (case-insensitive) ──────────────────
-    groups = {}      # group_key -> {'display': str|None, 'word': str|None, 'items': list, 'by_prefix': bool}
-    orig_order = {}  # group_key -> first appearance index (for stable sort)
+    groups = {}      # key -> {'display': str|None, 'word': str|None, 'items': list, 'by_prefix': bool}
+    orig_order = {}  # key -> first appearance index (for stable sort)
     no_prefix = []
 
     for idx, it in enumerate(items):
@@ -125,30 +189,62 @@ def summarise_goals(rows: list, limit: int = 6):
         else:
             no_prefix.append((idx, it))
 
+    # Build stem-to-prefix-group map so no-prefix items can be pulled into prefix groups.
+    # Singular and plural (extra/extras, report/reports) resolve to the same stem.
+    prefix_stems = {}  # stem -> group_key (first match wins)
+    for key, g in groups.items():
+        for w in _important(g['display']):
+            s = _stem(w)
+            if s not in prefix_stems:
+                prefix_stems[s] = key
+
     # ── Step 3: group no-prefix items by most common important word ────────
     if no_prefix:
-        word_hits = {}  # word -> [(original_idx, item)]
-        for idx, it in no_prefix:
-            seen = set()
-            for w in _important(it['ctitle']):
-                if w not in seen:
-                    word_hits.setdefault(w, []).append((idx, it))
-                    seen.add(w)
+        stem_hits = {}    # stem -> [(orig_idx, item)]
+        stem_display = {} # stem -> canonical (capitalised) word for display
 
-        assigned = set()  # id(row) for rows already in a word-group
-        # Sort words: highest frequency first, then alphabetically for determinism
-        for word, hits in sorted(word_hits.items(), key=lambda x: (-len(x[1]), x[0])):
-            unassigned = [(i, it) for i, it in hits if id(it['row']) not in assigned]
-            if len(unassigned) < 2:
-                continue
-            key = '__w__' + word
-            if key not in groups:
-                groups[key] = {'display': None, 'word': word, 'items': [], 'by_prefix': False}
-                orig_order[key] = min(i for i, _ in unassigned)
-            for _, it in unassigned:
-                if id(it['row']) not in assigned:
-                    groups[key]['items'].append(it)
-                    assigned.add(id(it['row']))
+        for idx, it in no_prefix:
+            seen_stems = set()
+            for w in _important(it['ctitle']):
+                s = _stem(w)
+                if s not in seen_stems:
+                    stem_hits.setdefault(s, []).append((idx, it))
+                    # Prefer capitalised original form (e.g. "SharePoint" over "sharepoint")
+                    cap = _find_cap(s, it['row'].get('title', ''))
+                    if s not in stem_display or (cap and not stem_display[s][0:1].isupper()):
+                        stem_display[s] = cap or w
+                    seen_stems.add(s)
+
+        assigned = set()  # id(row) for rows already placed into a group
+
+        # Sort stems: prefix-matching stems first (they pull items into existing groups),
+        # then by hit count descending, then alphabetically for determinism.
+        sorted_stems = sorted(
+            stem_hits.items(),
+            key=lambda x: (0 if x[0] in prefix_stems else 1, -len(x[1]), x[0]),
+        )
+
+        for stem, hits in sorted_stems:
+            if stem in prefix_stems:
+                # Merge these no-prefix items into the existing prefix group
+                pk = prefix_stems[stem]
+                for _, it in hits:
+                    if id(it['row']) not in assigned:
+                        groups[pk]['items'].append(it)
+                        assigned.add(id(it['row']))
+            else:
+                unassigned = [(i, it) for i, it in hits if id(it['row']) not in assigned]
+                if len(unassigned) < 2:
+                    continue
+                key = '__w__' + stem
+                if key not in groups:
+                    canonical = stem_display.get(stem, stem)
+                    groups[key] = {'display': None, 'word': canonical, 'items': [], 'by_prefix': False}
+                    orig_order[key] = min(i for i, _ in unassigned)
+                for _, it in unassigned:
+                    if id(it['row']) not in assigned:
+                        groups[key]['items'].append(it)
+                        assigned.add(id(it['row']))
 
         # Remaining singletons get their own group
         for idx, it in no_prefix:
@@ -176,41 +272,27 @@ def summarise_goals(rows: list, limit: int = 6):
             break
 
         if g['by_prefix']:
-            # "Theme: detail1, detail2, detail3"
-            details = [_detail_short(it['detail']) for it in g['items']]
-            # Deduplicate, preserve order
-            seen_d: list = []
-            for d in details:
-                if d and d not in seen_d:
-                    seen_d.append(d)
-            body = ', '.join(seen_d[:3])
-            goal_text = f"{g['display']}: {body}" if body else g['display']
+            subject = g['display']
+            subj_stems = {_stem(w.lower()) for w in re.findall(r'\b[a-zA-Z]+\b', subject)
+                          if w.lower() not in _STOP}
+            details = [it['detail'] if it['theme'] else it['ctitle'] for it in g['items']]
+            goal_text = _goal_line(subject, details, subj_stems)
+            if not goal_text:
+                goal_text = min((it['row']['title'] for it in g['items']), key=len)
         elif g['word']:
-            # Collect the first unique differentiating word from each item (not the shared word)
-            diff_words: list = []
-            for it in g['items']:
-                for w in _important(it['ctitle']):
-                    if w != g['word'] and w not in diff_words:
-                        diff_words.append(w)
-                        break
-            if len(diff_words) == 0:
-                goal_text = g['word'].capitalize()
-            elif len(diff_words) == 1:
-                goal_text = f"{diff_words[0]} {g['word']}".capitalize()
-            elif len(diff_words) == 2:
-                goal_text = f"{diff_words[0]} and {diff_words[1]} {g['word']}".capitalize()
-            else:
-                joined = ', '.join(diff_words[:-1]) + ' and ' + diff_words[-1]
-                goal_text = f"{joined} {g['word']}".capitalize()
+            subject = g['word']
+            if subject and not subject[0].isupper():
+                subject = subject[0].upper() + subject[1:]
+            subj_stems = {_stem(subject.lower())}
+            details = [it['ctitle'] for it in g['items']]
+            goal_text = _goal_line(subject, details, subj_stems)
+            if not goal_text:
+                goal_text = min((it['row']['title'] for it in g['items']), key=len)
+                if goal_text and not goal_text[0].isupper():
+                    goal_text = goal_text[0].upper() + goal_text[1:]
         else:
             # Singleton with no detectable theme
-            goal_text = g['items'][0]['ctitle']
-
-        # Length: aim for ≤60, hard limit 80
-        goal_text = _shorten(goal_text, 80)
-        short60 = _shorten(goal_text, 60)
-        if len(goal_text) > 60 and len(short60) >= 10:
-            goal_text = short60
+            goal_text = _shorten(g['items'][0]['ctitle'], 80)
 
         goals.append({
             'goal': goal_text,
