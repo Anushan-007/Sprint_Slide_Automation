@@ -210,21 +210,6 @@ class DevOps:
         repo = p["repository"]
         return f"{self.org}/{quote(repo['project']['name'], safe='')}/_git/{quote(repo['name'], safe='')}/pullrequest/{p['pullRequestId']}"
 
-    def pull_requests(self, status, guids):
-        """Pull requests by these people, in the project(s) where the team creates them."""
-        def one(job):
-            project, guid = job
-            out = []
-            while True:
-                v = self.get(f"{quote(project, safe='')}/_apis/git/pullrequests", **{
-                    "searchCriteria.status": status, "searchCriteria.creatorId": guid, "$top": 100, "$skip": len(out)})["value"]
-                out += v
-                if len(v) < 100 or status != "active":      # newest 100 finished ones per person are plenty for one sprint
-                    return out
-        with ThreadPoolExecutor(8) as ex:
-            found = [p for ps in ex.map(one, [(p, g) for p in self.pr_projects for g in guids]) for p in ps]
-        return list({p["pullRequestId"]: p for p in found}.values())
-
     def all_active_prs(self, project):
         """Fetch ALL active PRs in the project, paginated ($top=100). No creator filter."""
         pq = self._pq(project)

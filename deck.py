@@ -571,9 +571,9 @@ def fill_team_name(prs, team):
 
 
 # ---------- main ----------
-def build(template, sec, cover, out):
+def build(template, sec, cover):
     """sec: goal/issues/challenges = [line], planned/metrics/bugs/next = [row dict], prs = [row dict],
-    demo = [(caption, [image])]. Returns a list of notes for the user."""
+    demo = [(caption, [image])]. Returns (log, bytes) where bytes is the deck as a .pptx in memory."""
     prs, log = Presentation(template), []
     H = prs.slide_height
     if not len(prs.slides):
@@ -733,5 +733,6 @@ def build(template, sec, cover, out):
         if any(c.tag.endswith("}sectionLst") for c in ext):
             ext.getparent().remove(ext)
     renumber(prs)
-    prs.save(out)
-    return log
+    buf = io.BytesIO()
+    prs.save(buf)
+    return log, buf.getvalue()

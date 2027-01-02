@@ -873,7 +873,6 @@ def test_external_dedup_scope_unselected_member_link():
         project = "P"; pr_projects = []; ext_project = "EXT"; warnings = []
         def sprint_items(self, path): return main_items
         def state_categories(self, types, project=None): return {}
-        def pull_requests(self, status, guids): return []
         def all_active_prs(self, project): return []
         def _pr_linked_wi_ids(self, project, repo, pr_id): return []
         def _pr_commits_authors(self, project, repo, pr_id): return []
@@ -1507,7 +1506,6 @@ def test_messy_data_load_succeeds():
         def completed_prs_in_range(self, project, start, end): return []
         def _pr_commits_authors(self, project, repo, pr_id): return []
         def items_by_id_global(self, ids, extra_fields=None): return []
-        def pull_requests(self, status, guids): return []
         def next_steps_ids(self, members, states, project=None, dev_ref=None): return []
         def pr_details(self, keys): return {}
         def item_url(self, n, project=None): return f"http://x/{n}"
@@ -1550,7 +1548,6 @@ def _tick_client(it_map, next_items):
         project = "P"; pr_projects = []; ext_project = ""; warnings = []
         def sprint_items(self, path): return []
         def state_categories(self, types, project=None): return {}
-        def pull_requests(self, status, guids): return []
         def all_active_prs(self, project): return []
         def _pr_linked_wi_ids(self, project, repo, pr_id): return []
         def _pr_commits_authors(self, project, repo, pr_id): return []
@@ -1671,6 +1668,46 @@ def test_generate_normal(loaded):
     c, t, d = loaded
     log, p, _ = gen(c, d, images=[])
     assert len(p.slides) > 0
+
+
+def test_no_pptx_written_during_generate(loaded):
+    """deck.build() keeps the result in memory; no .pptx is written to disk by generate."""
+    import app as A
+    gen(loaded[0], loaded[2], images=[])
+    assert not (A.DATA / "output").exists(), "data/output directory must not be created"
+
+
+def test_download_again_works(loaded):
+    """Calling /api/download a second time returns the same deck bytes."""
+    c, _, d = loaded
+    gen(c, d, images=[])
+    r1 = c.get("/api/download")
+    r2 = c.get("/api/download")
+    assert r1.status_code == 200
+    assert r2.status_code == 200
+    assert r1.data == r2.data
+
+
+def test_second_generate_replaces_first(loaded):
+    """A second Generate stores a new deck; /api/download returns that new deck."""
+    c, _, d = loaded
+    gen(c, d, images=[])
+    _, _, raw2 = gen(c, d, images=[], goal=["Only goal"])
+    r = c.get("/api/download")
+    assert r.data == raw2, "Download must return the most recently generated deck"
+
+
+def test_download_before_generate_gives_error(loaded):
+    """Calling /api/download before Generate returns 404 with a clear error message."""
+    import app as A
+    saved = A.STATE["deck"]
+    A.STATE["deck"] = None
+    try:
+        r = loaded[0].get("/api/download")
+        assert r.status_code == 404
+        assert "error" in r.json
+    finally:
+        A.STATE["deck"] = saved
 
 
 def test_no_template_folder(loaded):

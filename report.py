@@ -1,8 +1,8 @@
 """Turns raw Azure DevOps data into rows for the sprint deck."""
 import re
 import traceback
-from datetime import date, datetime, timedelta
-from urllib.parse import quote, unquote
+from datetime import date, timedelta
+from urllib.parse import unquote
 
 from concurrent.futures import ThreadPoolExecutor
 
@@ -807,10 +807,6 @@ def _build_next_steps(client, sprint, members, main_cats, today, end_date, exclu
         if uid not in {m["id"] for m in members}:
             continue
         st = f.get("System.State", "")
-        cat = {t.lower(): v for k, v in main_cats.items() for t in [k[1]] if k[1] == st}.get(st.lower()) or \
-              {"proposed": "Proposed", "new": "Proposed", "to do": "Proposed"}.get(st.lower(), "InProgress")
-        # Use _simplify's cat logic
-        from devops import _INPROGRESS_EXCLUDE as _IE
         low = st.lower()
         cat = ({"closed": "Completed", "done": "Completed", "completed": "Completed",
                 "resolved": "Resolved", "removed": "Removed",

@@ -52,7 +52,7 @@ Cover labels: `Sprint Number:`, `Date:`, `Presented By:`, `START:`, `END:`.
 | Next steps | **Proposed** (or New) state-la irukkura ellaam thaana varum. Active items list-la untick-a irukkum. Team lead edit pannalam |
 | Sprint goals | Planned work-la ticked rows vachu app summarise panni kuddukkum. "Rebuild" button-la manual-aa edit pannalaam |
 
-Settings (token illai) and generated decks `data` folder-la irukkum. Template `template/` folder-la irukkum.
+Settings (token illai) `data` folder-la irukkum. Generated deck disk-la save aagathu — generate pannum pothe browser download pannum. Template `template/` folder-la irukkum.
 
 ## External work project (Change 1)
 Rendu project-la work nadakkum teams-ku (e.g., main project "Demo" + shared delivery project "OPTIMO"):

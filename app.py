@@ -27,7 +27,7 @@ SETTINGS = DATA / "settings.json"
 PORT = int(os.environ.get("PORT", 5077))
 app = Flask(__name__, static_folder=str(HERE / "static"))
 app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024
-STATE = {"client": None, "report": None, "cache": {}}
+STATE = {"client": None, "report": None, "cache": {}, "deck": None}
 
 
 def _template_dir():
@@ -106,7 +106,6 @@ def settings():
 def save(**kw):
     DATA.mkdir(exist_ok=True)
     s = json.loads(SETTINGS.read_text("utf-8")) if SETTINGS.exists() else {}
-    s.pop("template", None)   # template key is no longer used
     SETTINGS.write_text(json.dumps({**s, **kw}, indent=2), "utf-8")   # the token is never written
 
 
@@ -155,7 +154,7 @@ def load():
     c.warnings = []
     count_ext = bool(b.get("countExtHours", False))
     r = report.build(c, b["sprint"], b["members"], count_ext_hours=count_ext)
-    STATE.update(report=r, cache={})
+    STATE.update(report=r, cache={}, deck=None)
     save(members=[m["id"] for m in b["members"]])
     # Replace raw goal titles with summarised goals; include sources for immediate display
     ticked = [row for row in r["sections"]["planned"] if row.get("on") is not False]
@@ -241,17 +240,20 @@ def generate():
     sections["demo"] = list(shots.items())
     sp = r["sprint"]
     cover = {"sprint": sp, "date": b["date"], "by": b["by"].strip(), "team": b.get("team", "").strip()}
-    out = DATA / "output"
-    out.mkdir(parents=True, exist_ok=True)
     name = re.sub(r"[^\w .-]", "_", f"{sp['name']} Review") + ".pptx"
-    log += deck.build(str(tpl_path), sections, cover, str(out / name))
-    STATE["file"] = out / name
+    log2, raw = deck.build(str(tpl_path), sections, cover)
+    log += log2
+    STATE["deck"] = (raw, name)
     return jsonify(log=log, name=name)
 
 
 @app.get("/api/download")
 def download():
-    return send_file(STATE["file"], as_attachment=True) if STATE.get("file") else ("", 404)
+    if not STATE["deck"]:
+        return jsonify(error="No deck generated yet. Click Generate slides first."), 404
+    raw, name = STATE["deck"]
+    return send_file(io.BytesIO(raw), as_attachment=True, download_name=name,
+                     mimetype="application/vnd.openxmlformats-officedocument.presentationml.presentation")
 
 
 if __name__ == "__main__":
