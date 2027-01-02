@@ -239,6 +239,62 @@ class DevOps:
             if len(v) < 100:
                 return out
 
+    def completed_prs_in_range(self, project, sprint_start, sprint_end):
+        """Completed PRs with closedDate in [sprint_start, sprint_end] for one project.
+        No creatorId filter — uses the same 4-signal matching in report.py.
+
+        Primary: api-version 7.1 closed-date range filter
+          searchCriteria.queryTimeRangeType=closed
+          searchCriteria.minTime={sprint_start}T00:00:00Z
+          searchCriteria.maxTime={day_after_sprint_end}T00:00:00Z
+        Paginates with $top/$skip until the page is shorter than 100.
+        Falls back to a creation-date scan (180-day lookback) if the server
+        rejects the date-filter parameters, adding a warning."""
+        pq = self._pq(project)
+        max_time = (date.fromisoformat(sprint_end) + timedelta(1)).isoformat() + "T00:00:00Z"
+        min_time = sprint_start + "T00:00:00Z"
+        out = []
+        use_date_filter = True
+        try:
+            while True:
+                v = self._call("GET", f"{pq}/_apis/git/pullrequests", {
+                    "api-version": "7.1",
+                    "searchCriteria.status": "completed",
+                    "searchCriteria.queryTimeRangeType": "closed",
+                    "searchCriteria.minTime": min_time,
+                    "searchCriteria.maxTime": max_time,
+                    "$top": 100,
+                    "$skip": len(out),
+                })["value"]
+                out += v
+                if len(v) < 100:
+                    break
+        except DevOpsError:
+            use_date_filter = False
+            self.warnings.append(
+                "PRs: server does not support closed-date filter; "
+                "falling back to creation-date scan.")
+        if not use_date_filter:
+            lookback = (date.fromisoformat(sprint_start) - timedelta(180)).isoformat()
+            out = []
+            while True:
+                v = self._call("GET", f"{pq}/_apis/git/pullrequests", {
+                    "searchCriteria.status": "completed",
+                    "$top": 100,
+                    "$skip": len(out),
+                })["value"]
+                out += v
+                if len(v) < 100:
+                    break
+                oldest = min(
+                    ((p.get("creationDate") or "")[:10] for p in v
+                     if (p.get("creationDate") or "")[:10]),
+                    default=""
+                )
+                if oldest and oldest < lookback:
+                    break
+        return [p for p in out if sprint_start <= (p.get("closedDate") or "")[:10] <= sprint_end]
+
     def _pr_linked_wi_ids(self, project, repo, pr_id):
         """Work item IDs linked to a PR via the /workitems endpoint.
         Returns list[int] on success, None on network/permission error."""

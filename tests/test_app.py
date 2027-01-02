@@ -1,14 +1,16 @@
-import copy, io, json, os, re, sys, tempfile, zipfile
+import copy, io, json, os, re, shutil, sys, tempfile, zipfile
 from datetime import date, timedelta
 from pathlib import Path
 import pytest
 ROOT = Path(__file__).parent.parent; sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 TMP = Path(tempfile.mkdtemp()); os.environ["SPRINT_SLIDES_DATA"] = str(TMP)
+TDIR = TMP / "tdir"; TDIR.mkdir(); os.environ["SPRINT_SLIDES_TEMPLATE_DIR"] = str(TDIR)
 import app as A, demo_server, deck, devops, report
 import goals as goals_mod
 from make_template import make, OLD
 from pptx import Presentation
 H = {"X-Sprint-Slides": "1"}
+make(TDIR / "t.pptx")   # default template; gen() overwrites it as needed
 
 @pytest.fixture(scope="module")
 def loaded():
@@ -40,13 +42,18 @@ def loaded_ext():
     return c, t, d.json
 
 def gen(c, d, tpl=None, images=None, **sections):
-    make(TMP / "t.pptx")
+    # Place the template in TDIR (overwriting any previous file)
+    tpl_dest = TDIR / "t.pptx"
+    if tpl is None:
+        make(tpl_dest)
+    else:
+        shutil.copy2(str(tpl), str(tpl_dest))
     # Mirror what index.html sends: only deck.NAMES keys, excluding "demo" (built from screenshots)
     sec = {k: [r for r in v if not isinstance(r, dict) or r.get("on", True)]
            for k, v in copy.deepcopy(d["sections"]).items()
            if k in deck.NAMES and k != "demo"} | sections
     o = dict(date="2026-12-28", by="Asha", sections=sec, images=[i for i, m in enumerate(d["images"]) if m["on"]] if images is None else images)
-    r = c.post("/api/generate", data={"options": json.dumps(o), "template": (io.BytesIO(Path(tpl or TMP / "t.pptx").read_bytes()), "t.pptx")}, headers=H)
+    r = c.post("/api/generate", data={"options": json.dumps(o)}, headers=H)
     assert r.status_code == 200, r.json
     raw = c.get("/api/download").data
     return r.json["log"], Presentation(io.BytesIO(raw)), raw
@@ -80,12 +87,12 @@ def test_similar_rows_only_merge_when_only_the_client_differs():
     assert out[2]["status"] == "Active"
 
 def test_only_content_changes(loaded):
-    c, t, d = loaded; log, p, raw = gen(c, d); old = Presentation(str(TMP / "t.pptx"))
+    c, t, d = loaded; log, p, raw = gen(c, d); old = Presentation(str(TDIR / "t.pptx"))
     allt = json.dumps([dump(s) for s in p.slides])
     assert OLD not in allt
     z = zipfile.ZipFile(io.BytesIO(raw)); assert len(z.namelist()) == len(set(z.namelist()))
     assert not any(OLD.encode() in z.read(n) for n in z.namelist()), "old text or links still inside the file"
-    red = {n for n in z.namelist() if n.startswith("ppt/media") and z.read(n)[:200] == zipfile.ZipFile(TMP / "t.pptx").read("ppt/media/image1.png")[:200]}
+    red = {n for n in z.namelist() if n.startswith("ppt/media") and z.read(n)[:200] == zipfile.ZipFile(TDIR / "t.pptx").read("ppt/media/image1.png")[:200]}
     assert not red, "an old screenshot is still inside the file"
     titles = lambda q: list(dict.fromkeys(dump(s)[0] for s in q.slides))
     assert titles(old)[1:] == titles(p)[1:]                                                   # same titles, same order, no (1/2)
@@ -253,21 +260,19 @@ def test_pr517_mixed_votes_waiting_for_author(loaded):
     assert pr517 is not None, "PR 517 should appear"
     assert pr517["targets"]["status"] == "Waiting for author"
 
-def test_member_without_guid_gives_warning():
-    """A member with no guid should produce a warning, not crash."""
+def test_member_without_guid_does_not_crash():
+    """build() must complete without error when a member has no GUID.
+    Matching now uses signals (email, work items, commits) so a missing GUID is not fatal."""
     no_guid_member = {"id": "ng@demo.test", "name": "No Guid Person", "guid": None}
-    # Build a minimal report with one real member and one without guid
-    # We just test the warning is in the output
     import report as r_mod
     sprint = {"path": "\\Demo\\Iteration\\Team's\\Sprint 42", "start": "2026-01-01",
               "end": "2026-01-07", "name": "Sprint 42"}
-    # Mock minimal client
     class FakeClient:
         project = "P"; pr_projects = []; ext_project = ""; warnings = []
         def sprint_items(self, path): return []
         def state_categories(self, types, project=None): return {}
-        def pull_requests(self, status, guids): return []
         def all_active_prs(self, project): return []
+        def completed_prs_in_range(self, project, start, end): return []
         def _pr_linked_wi_ids(self, project, repo, pr_id): return []
         def _pr_commits_authors(self, project, repo, pr_id): return []
         def items_by_id_global(self, ids, extra_fields=None): return []
@@ -281,7 +286,8 @@ def test_member_without_guid_gives_warning():
         def ext_iteration_map(self, project): return {}
     fc = FakeClient()
     result = r_mod.build(fc, sprint, [no_guid_member])
-    assert any("No Guid Person" in w for w in result["warnings"])
+    # Build must complete; no crash and stats must be present
+    assert "stats" in result
 
 # ── External items tests (Change 1) ──────────────────────────────────────────
 
@@ -1025,6 +1031,108 @@ def test_pr_check_first_m_zero_lists_creators(loaded):
     assert "created by" in zero_msgs[0].lower(), "M=0 warning must list creator names"
 
 
+def test_merged_pr_count_includes_shared_account_creators(loaded):
+    """PRs merged in the sprint that were created by shared accounts must be counted
+    when their work items or commit authors match a team member (signals 2 and 3)."""
+    _, _, d = loaded
+    # Sprint 42 contains PR 501 (creator = Asha, signal 1),
+    # PR 530 (shared creator, WI 110 assigned to Nimal, signal 2),
+    # PR 531 (shared creator, commit author Kavi, signal 3).
+    merged_count_str = next(v for v, l in d["stats"] if l == "PRs merged")
+    assert int(merged_count_str) >= 3, (
+        f"Expected at least 3 PRs merged (501 + 530 + 531), got {merged_count_str}. "
+        "Shared-account created PRs must be matched by work item / commit signals."
+    )
+
+
+def test_merged_pr_not_counted_when_no_signal_matches(loaded):
+    """A completed PR created by a shared account with no matching signal should NOT be counted."""
+    _, _, d = loaded
+    # Only PRs 501, 530, 531 should match the selected members; no unmatched ones should inflate count.
+    merged_count_str = next(v for v, l in d["stats"] if l == "PRs merged")
+    # We have exactly 3 matched completed PRs in demo data for Sprint 42.
+    assert int(merged_count_str) == 3, (
+        f"Expected exactly 3 PRs merged, got {merged_count_str}."
+    )
+
+
+def test_merged_pr_unmatched_screenshot_excluded(loaded):
+    """A screenshot in a completed PR that has no signal match must NOT appear in images.
+    PR 532 (shared-creator, no WI link, no commit match, no member name in branch) is
+    unmatched → no image with source 'PR 532' may appear in d['images']."""
+    _, _, d = loaded
+    # app.py strips 'url' from images before returning; identify by 'source'
+    assert not any(img.get("source") == "PR 532" for img in d["images"]), (
+        "Screenshot from unmatched completed PR 532 must not appear in images")
+
+
+def test_merged_pr_matched_screenshot_included(loaded):
+    """A screenshot in a completed PR matched via a team-member signal must appear.
+    PR 530 is matched by signal 2 (work item AssignedTo = Nimal) and has a screenshot
+    in its description → an image with source 'PR 530' must appear in d['images']."""
+    _, _, d = loaded
+    # app.py strips 'url' from images before returning; identify by 'source'
+    assert any(img.get("source") == "PR 530" for img in d["images"]), (
+        "Screenshot from matched completed PR 530 must appear in images")
+
+
+def test_images_150_pr_limit_applied_after_matching():
+    """_images must warn and cap at 150 when more than 150 matched PRs are provided."""
+    class FakeClient:
+        warnings = []
+        def allowed_image(self, u): return False
+        def image_urls(self, t): return []
+        def pr_details(self, keys): return {k: (None, []) for k in keys}
+
+    prs = [
+        {"pullRequestId": 1000 + i, "title": f"PR {i}", "status": "completed",
+         "repository": {"id": f"r{i}", "name": "repo", "project": {"id": "p1", "name": "Code"}}}
+        for i in range(160)
+    ]
+    fc = FakeClient()
+    report._images(fc, [], prs)
+    assert any("pull requests found" in w for w in fc.warnings), \
+        "_images must warn when PR count exceeds 150"
+    assert any("160 pull requests" in w for w in fc.warnings), \
+        "Warning must mention the total count (160)"
+
+
+def test_completed_prs_in_range_paginates(loaded):
+    """completed_prs_in_range must paginate: with 101+ completed PRs it makes ≥2 API calls.
+    The primary path uses _call directly (api-version 7.1), so we patch _call."""
+    url = demo_server.ORG["url"]
+    call_count = [0]
+    orig_call = devops.DevOps._call
+    def counting_call(self, method, path, params=None, json=None):
+        if method == "GET" and "pullrequests" in path and "repositories" not in path:
+            call_count[0] += 1
+        return orig_call(self, method, path, params, json)
+
+    # Inject 101 extra completed PRs via monkey-patch
+    orig_pulls = demo_server.PULLS
+    def pulls_with_completed_pages(include_pagination=False):
+        base = orig_pulls(include_pagination)
+        for n in range(700, 802):
+            # closedDate=T is within the sprint window; closed-date filter returns them.
+            base.append(demo_server.pull(n, f"Old completed PR {n}", 0, "completed", 50,
+                                         creator=demo_server.who_shared_pr(0)))
+        return base
+    demo_server.PULLS = pulls_with_completed_pages
+    try:
+        c = devops.DevOps(url, "Demo", "demo", pr_projects="Code")
+        devops.DevOps._call = counting_call
+        sprint_start = (demo_server.T + timedelta(-4)).isoformat()
+        sprint_end   = (demo_server.T + timedelta( 2)).isoformat()
+        prs = c.completed_prs_in_range("Code", sprint_start, sprint_end)
+        devops.DevOps._call = orig_call
+        assert call_count[0] >= 2, (
+            f"Expected ≥2 GET calls for 101+ completed PRs, got {call_count[0]}"
+        )
+    finally:
+        demo_server.PULLS = orig_pulls
+        devops.DevOps._call = orig_call
+
+
 # ── Next Steps redesign tests ──────────────────────────────────────────────────
 
 def test_next_steps_has_sprint_column(loaded):
@@ -1161,6 +1269,7 @@ def test_messy_data_load_succeeds():
             # sorted({1 (int from text), "200" (str from API)}) raises TypeError
             return ["200"]
 
+        def completed_prs_in_range(self, project, start, end): return []
         def _pr_commits_authors(self, project, repo, pr_id): return []
         def items_by_id_global(self, ids, extra_fields=None): return []
         def pull_requests(self, status, guids): return []
@@ -1305,3 +1414,196 @@ def test_tick_unticked_warning_message(loaded):
     # Only assert the format when such items actually exist in the demo sprint
     if unticked_warnings:
         assert all("not ticked" in w for w in unticked_warnings)
+
+
+# ── Template folder tests ─────────────────────────────────────────────────────
+
+def _with_tdir(new_dir, fn):
+    """Run fn() with SPRINT_SLIDES_TEMPLATE_DIR temporarily pointing at new_dir."""
+    saved = os.environ.get("SPRINT_SLIDES_TEMPLATE_DIR")
+    os.environ["SPRINT_SLIDES_TEMPLATE_DIR"] = str(new_dir)
+    try:
+        fn()
+    finally:
+        os.environ["SPRINT_SLIDES_TEMPLATE_DIR"] = str(TDIR)
+        # Ensure TDIR always has t.pptx so other tests are unaffected
+        if not (TDIR / "t.pptx").exists():
+            make(TDIR / "t.pptx")
+
+
+def test_generate_normal(loaded):
+    """Normal generate: template folder has exactly one .pptx; generate succeeds."""
+    c, t, d = loaded
+    log, p, _ = gen(c, d, images=[])
+    assert len(p.slides) > 0
+
+
+def test_no_template_folder(loaded):
+    """No template folder: /api/settings returns templateMsg; generate returns 400.
+    The message must not contain an absolute path."""
+    c = loaded[0]
+    nodir = TMP / "nonexistent_xyz_folder"
+    def _check():
+        s = c.get("/api/settings").json
+        assert s["templateName"] is None
+        assert s["templateMsg"] is not None
+        # Message must mention 'template' folder and app.py, but must NOT contain an absolute path
+        assert "'template' folder" in s["templateMsg"]
+        assert "app.py" in s["templateMsg"]
+        assert str(nodir) not in s["templateMsg"], "Absolute path must not appear in browser message"
+        o = dict(date="2026-12-28", by="Asha", sections={}, images=[])
+        r = c.post("/api/generate", data={"options": json.dumps(o)}, headers=H)
+        assert r.status_code == 400
+        assert "template" in r.json["error"].lower()
+    _with_tdir(nodir, _check)
+
+
+def test_empty_template_folder(loaded):
+    """Empty folder: /api/settings returns templateMsg without absolute path."""
+    c = loaded[0]
+    empty = TMP / "empty_tdir_xyz"
+    empty.mkdir(exist_ok=True)
+    def _check():
+        s = c.get("/api/settings").json
+        assert s["templateName"] is None
+        assert s["templateMsg"] is not None
+        assert "'template' folder" in s["templateMsg"]
+        assert "app.py" in s["templateMsg"]
+        assert str(empty) not in s["templateMsg"], "Absolute path must not appear in browser message"
+    _with_tdir(empty, _check)
+
+
+def test_two_template_files(loaded):
+    """Two .pptx files: message names both files; generate returns 400."""
+    c = loaded[0]
+    two = TMP / "two_tdir_xyz"
+    two.mkdir(exist_ok=True)
+    make(two / "alpha.pptx")
+    make(two / "beta.pptx")
+    def _check():
+        s = c.get("/api/settings").json
+        assert s["templateName"] is None
+        assert "alpha.pptx" in s["templateMsg"] and "beta.pptx" in s["templateMsg"]
+        o = dict(date="2026-12-28", by="Asha", sections={}, images=[])
+        r = c.post("/api/generate", data={"options": json.dumps(o)}, headers=H)
+        assert r.status_code == 400
+    _with_tdir(two, _check)
+
+
+def test_lock_file_ignored(loaded):
+    """A ~$xxx.pptx lock file is ignored; no real .pptx → no-template message without path."""
+    c = loaded[0]
+    lockdir = TMP / "lock_tdir_xyz"
+    lockdir.mkdir(exist_ok=True)
+    (lockdir / "~$template.pptx").write_bytes(b"lock")
+    def _check():
+        s = c.get("/api/settings").json
+        assert s["templateName"] is None
+        assert "'template' folder" in s["templateMsg"]
+        assert str(lockdir) not in s["templateMsg"], "Absolute path must not appear in browser message"
+    _with_tdir(lockdir, _check)
+
+
+def test_damaged_template(loaded):
+    """A damaged .pptx gives a message naming the file."""
+    c = loaded[0]
+    baddir = TMP / "bad_tdir_xyz"
+    baddir.mkdir(exist_ok=True)
+    (baddir / "damaged.pptx").write_bytes(b"not a real pptx file")
+    def _check():
+        s = c.get("/api/settings").json
+        assert s["templateName"] is None
+        assert "damaged.pptx" in s["templateMsg"]
+    _with_tdir(baddir, _check)
+
+
+def test_template_replaced_between_generates(loaded):
+    """A replaced template is picked up on the next Generate without restart."""
+    c, t, d = loaded
+    repdir = TMP / "replace_tdir_xyz"
+    repdir.mkdir(exist_ok=True)
+    sec = {k: [r for r in v if not isinstance(r, dict) or r.get("on", True)]
+           for k, v in copy.deepcopy(d["sections"]).items()
+           if k in deck.NAMES and k != "demo"}
+    o = dict(date="2026-12-28", by="Asha", sections=sec, images=[])
+    def _check():
+        # First generate with first.pptx
+        make(repdir / "first.pptx")
+        r1 = c.post("/api/generate", data={"options": json.dumps(o)}, headers=H)
+        assert r1.status_code == 200, r1.json
+        # Replace: remove first, add second
+        (repdir / "first.pptx").unlink()
+        make(repdir / "second.pptx")
+        # Second generate — must use second.pptx without restart
+        r2 = c.post("/api/generate", data={"options": json.dumps(o)}, headers=H)
+        assert r2.status_code == 200, r2.json
+    _with_tdir(repdir, _check)
+
+
+def test_template_unchanged_after_generate(loaded):
+    """The template file in the folder is byte-for-byte unchanged after generate."""
+    c, t, d = loaded
+    tpl_path = TDIR / "t.pptx"
+    make(tpl_path)
+    before = tpl_path.read_bytes()
+    gen(c, d, images=[])
+    after = tpl_path.read_bytes()
+    assert before == after, "Template file must not be modified by generate"
+
+
+def test_settings_reflects_template_change(loaded):
+    """Removing and re-adding the template is picked up by /api/settings without restart.
+    This covers the 'Check again' flow: after fixing the template folder, the next
+    GET /api/settings call should see the file and return templateName."""
+    c = loaded[0]
+    chkdir = TMP / "chk_tdir_xyz"
+    chkdir.mkdir(exist_ok=True)
+    def _check():
+        # 1. Put a valid template in → settings must report templateName, no msg
+        tpl = chkdir / "check.pptx"
+        make(tpl)
+        s = c.get("/api/settings", headers=H).get_json()
+        assert s["templateName"] == "check.pptx"
+        assert s["templateMsg"] is None
+
+        # 2. Remove it → settings must now report missing (simulates user hasn't added file yet)
+        tpl.unlink()
+        s = c.get("/api/settings", headers=H).get_json()
+        assert s["templateName"] is None
+        assert s["templateMsg"] is not None
+
+        # 3. Put it back → settings picks it up again (simulates 'Check again' re-fetch)
+        make(tpl)
+        s = c.get("/api/settings", headers=H).get_json()
+        assert s["templateName"] == "check.pptx"
+        assert s["templateMsg"] is None
+
+    _with_tdir(chkdir, _check)
+
+
+def test_upload_ignored(loaded):
+    """An uploaded file in POST /api/generate is silently ignored; folder template is used."""
+    c, t, d = loaded
+    make(TDIR / "t.pptx")
+    other = TMP / "uploaded_other.pptx"
+    make(other)
+    sec = {k: [r for r in v if not isinstance(r, dict) or r.get("on", True)]
+           for k, v in copy.deepcopy(d["sections"]).items()
+           if k in deck.NAMES and k != "demo"}
+    o = dict(date="2026-12-28", by="Asha", sections=sec, images=[])
+    # Post with a file upload — must be ignored; generate succeeds using folder template
+    r = c.post("/api/generate",
+               data={"options": json.dumps(o),
+                     "template": (io.BytesIO(other.read_bytes()), "uploaded_other.pptx")},
+               headers=H)
+    assert r.status_code == 200, r.json
+
+
+def test_api_template_returns_file(loaded):
+    """/api/template downloads the current template file byte-for-byte."""
+    c = loaded[0]
+    tpl_path = TDIR / "t.pptx"
+    make(tpl_path)
+    r = c.get("/api/template")
+    assert r.status_code == 200
+    assert r.data == tpl_path.read_bytes()

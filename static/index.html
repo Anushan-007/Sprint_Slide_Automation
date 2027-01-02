@@ -47,7 +47,7 @@ td[data-s]{font-weight:600;white-space:nowrap}td[data-s=done]{color:var(--ok)}td
 .goal-sources strong{color:var(--ink)}
 /* bottom bar */
 footer{background:#fff;border-top:1px solid var(--line);box-shadow:0 -4px 14px #2a09470f}#result{padding:12px 24px;border-bottom:1px solid var(--line);background:#eaf5ee;max-height:34vh;overflow:auto}#result a{color:var(--plum);font-weight:600}#result ul{margin:4px 0 0;padding-left:20px;font-size:14px}
-.bar{display:flex;gap:12px 22px;align-items:end;padding:12px 24px;flex-wrap:wrap}.bar label{flex:0 1 180px}.bar .file{flex:1 1 250px;min-width:0}.file span{display:block;margin-top:4px;border:1px dashed #a49dae;border-radius:4px;padding:8px 10px;font-weight:400;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.file:hover span{border-color:var(--plum);background:var(--soft)}.file input{position:absolute;opacity:0;width:1px;height:1px}.file input:focus-visible+span{outline:3px solid #8f63c4}
+.bar{display:flex;gap:12px 22px;align-items:end;padding:12px 24px;flex-wrap:wrap}.bar label{flex:0 1 180px}#tplInfo{font-size:13px;color:var(--mut);align-self:center;flex:0 1 auto;display:flex;gap:6px;align-items:center;flex-wrap:wrap}#tplInfo a{color:var(--plum);font-size:12px}#tplErr{color:var(--bad);font-size:13px}
 #bGen{background:var(--yellow);color:#000;padding:10px 26px}#bGen:hover{background:#f5d200}
 @media(max-width:820px){html,body{height:auto}#work{display:block}nav{display:flex;border-right:0;border-bottom:1px solid var(--line);padding:8px}nav button{grid-template-columns:auto;min-width:120px;gap:0}nav .no,nav .mini{display:none}#body{padding:14px}.band{margin-right:24px;font-size:18px}.bar label{flex:1 1 150px}footer{position:static}}
 </style></head><body>
@@ -65,7 +65,7 @@ footer{background:#fff;border-top:1px solid var(--line);box-shadow:0 -4px 14px #
 <div id="members"></div><button id="bLoad">Load sprint</button></div></section></main>
 <div id="work" hidden><nav id="rail" aria-label="Slides"></nav><main id="body"></main></div>
 <footer id="s4" hidden><div id="result" aria-live="polite" hidden></div><div class="bar">
-<label class="file">PowerPoint template<input id="tpl" type="file" accept=".pptx"><span id="tplName">Choose last sprint's finished deck</span></label>
+<span id="tplInfo"><span id="tplOk">Template: <strong id="tplName"></strong> <a href="/api/template">Download template</a></span><span id="tplErr" hidden></span><button id="bCheck" type="button" class="link" hidden>Check again</button></span>
 <label>Presentation date<input id="pdate" type="date"></label><label>Presented by<input id="pby" type="text" list="who" autocomplete="off"><datalist id="who"></datalist></label>
 <button id="bGen">Generate slides</button></div></footer>
 <script>
@@ -80,7 +80,7 @@ const T=[["goal","Sprint goal recap","Write one goal per line. Short lines look 
 ["metrics","Metrics and progress","Choose where the hours come from, then correct any cell. Changing a source resets your edits here.",[["name","Name"],["dev","Dev"],["analysis","Analysis"],["test","Test"],["kt","KT"],["docs","Docs"],["meet","Meet"],["total","Total"]]],
 ["bugs","Bugs","A bug goes to a client's own slide when its title names that client, such as SQLD. The rest go to Bugs / Tasks - Assigned.",[["id","ID"],["title","Bug"],["status","Status"],["who","Who"],["source","Source"]]],
 ["prs","Pending PRs","Grouped on the slide by the heading in the first column.",[["target","Heading"],["id","PR"],["title","Title"],["who","Who"],["matched_by","Matched by"],["age","Age (days)"]]],
-["next","Next steps","Unfinished tasks from any sprint. Items in the current or a future sprint, or changed in the last 30 days, start ticked. The team lead can edit or add rows.",[["title","Task / feature"],["desc","Description"],["who","Owner"],["priority","Priority"],["date","Delivery date"],["status","State now"],["sprint","Sprint"],["source","Source"]]]];
+["next","Next steps","Unfinished tasks from any sprint. Items in the current or a future sprint, or changed in the last 60 days, start ticked. The team lead can edit or add rows.",[["title","Task / feature"],["desc","Description"],["who","Owner"],["priority","Priority"],["date","Delivery date"],["status","State now"],["sprint","Sprint"],["source","Source"]]]];
 const HOURS=["dev","analysis","test","kt","docs","meet"],ROWS={},rail={},panes={};
 const tone=v=>/^(completed|closed|resolved|done|qa verified)$/i.test(v)?"done":/^(proposed|new|to do|pr pending|re-assigned)$/i.test(v)?"wait":"";
 async function api(p,o){let r;try{r=await fetch(p,{...o,headers:{"X-Sprint-Slides":"1",...(o&&o.headers)}})}catch{throw Error("The app is not running. Start run.bat again, then refresh this page.")}const j=await r.json().catch(()=>({error:"The app did not answer properly. Check the command window."}));if(!r.ok)throw Error(j.error||"Something failed. Check the command window.");return j}
@@ -183,16 +183,18 @@ $("bLoad").onclick=e=>run(e.target,"Reading Azure DevOps...",async()=>{
   addPane(k,i+1,title,hint,...c)});
  for(const[k]of T)meta(k);open_("check");
  $("whereText").textContent=`${sp.name}, ${plural(who.length,"person").replace("persons","people")}`;$("bBack").textContent="Change sprint or members";
- $("setup").hidden=true;$("where").hidden=$("work").hidden=$("s4").hidden=false;$("result").hidden=true;window.scrollTo(0,0)});
+ $("setup").hidden=true;$("where").hidden=$("work").hidden=$("s4").hidden=false;$("result").hidden=true;setTemplate(S);window.scrollTo(0,0)});
+/* --- template status --- */
+function setTemplate(s){if(s.templateName){$("tplName").textContent=s.templateName;$("tplOk").hidden=false;$("tplErr").hidden=true;$("bCheck").hidden=true;$("bGen").disabled=false}else{$("tplOk").hidden=true;$("tplErr").textContent=s.templateMsg||"Template not found.";$("tplErr").hidden=false;$("bCheck").hidden=false;$("bGen").disabled=true}}
+$("bCheck").onclick=async()=>{$("bCheck").disabled=true;$("bCheck").textContent="Checking...";try{const fresh=await api("/api/settings");S={...S,templateName:fresh.templateName,templateMsg:fresh.templateMsg};setTemplate(S)}catch(e){$("tplErr").textContent=e.message}$("bCheck").disabled=false;$("bCheck").textContent="Check again"};
 /* --- generate --- */
-const tplName=n=>$("tplName").textContent=n||"Choose last sprint's finished deck";
-$("tpl").onchange=()=>tplName($("tpl").files[0]?.name||S.template);
 $("bGen").onclick=e=>run(e.target,"Generating...",async()=>{const sections={};
  for(const[k,,,cols]of T)if(cols)sections[k]=ROWS[k].filter(r=>r.on!==false&&cols.some(c=>r[c[0]])).map(({box,tr,on,cells,targets,_targets,...r})=>r);else if(k!="demo"){const v=$("t-"+k)?.value?.trim()||"";sections[k]=v?v.split("\n").map(x=>x.trim()).filter(x=>x||k!="goal"):[]}
  const o={date:$("pdate").value,by:$("pby").value,sections,images:[...document.querySelectorAll(".pic:checked")].map(x=>+x.value)};
- const f=new FormData();f.append("options",JSON.stringify(o));const file=$("tpl").files[0];if(file)f.append("template",file);
- const d=await api("/api/generate",{method:"POST",body:f});if(file){S.template=file.name}
+ const f=new FormData();f.append("options",JSON.stringify(o));
+ const d=await api("/api/generate",{method:"POST",body:f});
  $("result").replaceChildren(el("div",{className:"tools"},el("strong",{textContent:d.name+" is downloaded"}),el("a",{href:"/api/download",textContent:"Download again"}),el("button",{className:"link",type:"button",textContent:"Close",onclick:()=>$("result").hidden=true})),...(d.log.length?[el("ul",{},...d.log.map(x=>el("li",{textContent:x})))]:[]));$("result").hidden=false;location.href="/api/download"});
-api("/api/settings").then(s=>{S=s;$("org").value=s.org||"";$("project").value=s.project||"";if(s.prProjects)$("prProjects").value=s.prProjects;if(s.extProject!==undefined)$("extProject").value=s.extProject||"";tplName(s.template||(s.hasTemplate?"Your saved template":""));
+api("/api/settings").then(s=>{S=s;$("org").value=s.org||"";$("project").value=s.project||"";if(s.prProjects)$("prProjects").value=s.prProjects;if(s.extProject!==undefined)$("extProject").value=s.extProject||"";
+ setTemplate(s);if(!s.templateName&&s.templateMsg){$("err").textContent=s.templateMsg;$("err").hidden=false}
  if(s.demo){$("demo").hidden=false;$("patHint").textContent="This is sample data. Leave the token empty and connect. For your real sprints, close this and start run.bat."}else if(s.hasToken)$("pat").placeholder="Using AZDO_PAT"}).catch(e=>{$("err").textContent=e.message;$("err").hidden=false});
 </script></body></html>

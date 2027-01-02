@@ -194,37 +194,166 @@ def _pr_age(pr, today):
         return 0
 
 
-def _active_pr_matching(client, members, today=None):
-    """Match active PRs from all PR projects to selected members using 4 signals.
+def _match_prs_for_project(client, prs, project, member_map, first_name_map, dev_ref):
+    """Apply 4-signal matching to a list of PRs from one project.
 
-    Signal 1 – createdBy email or id.
-    Signal 2 – work items: IDs from PR text + /workitems endpoint → DEV Owner then AssignedTo.
-    Signal 3 – commit author: email then name.
+    Signal 1 – createdBy email or GUID.
+    Signal 2 – work items from text + /workitems endpoint → DEV Owner then AssignedTo.
+    Signal 3 – commit author email then name.
     Signal 4 – member's first name (4+ letters) as whole word in source branch or title.
 
-    'Who' = first match in order: own account → DEV Owner → commit author → AssignedTo →
-             name in branch.
+    Returns {pr_id: (pr, member, matched_by_label)}.
+    Side effects: appends to client.warnings on lookup failures.
+    """
+    # ── Pass 1: Signal 1 (createdBy) ─────────────────────────────────────────
+    settled = {}   # pr_id → (pr, member, matched_by_label)
+    unsettled = []
+    for pr in prs:
+        cb = pr.get("createdBy") or {}
+        cb_email = (cb.get("uniqueName") or "").lower()
+        cb_id = (cb.get("id") or "").lower()
+        m = member_map.get(cb_email) or member_map.get(cb_id)
+        if m:
+            settled[pr["pullRequestId"]] = (pr, m, "createdBy")
+        else:
+            unsettled.append(pr)
 
-    Returns (matched_rows, other_rows, check_msgs).
+    # ── Pass 2: Work-item signals for unsettled PRs ───────────────────────────
+    pr_text_ids = {}
+    for pr in unsettled:
+        text = " ".join([pr.get("title", ""), pr.get("description", ""),
+                         pr.get("sourceRefName", "")])
+        pr_text_ids[pr["pullRequestId"]] = _parse_wi_ids(text)
+
+    def _fetch_linked(pr):
+        repo = pr["repository"]["name"]
+        pid = pr["pullRequestId"]
+        return pid, client._pr_linked_wi_ids(project, repo, pid)
+
+    with ThreadPoolExecutor(8) as ex:
+        linked_map = dict(ex.map(_fetch_linked, unsettled))
+
+    all_wi_ids = set()
+    pr_all_wi_ids = {}
+    fail_wi = 0
+    for pr in unsettled:
+        pid = pr["pullRequestId"]
+        text_ids = pr_text_ids.get(pid, set())
+        linked = linked_map.get(pid)
+        if linked is None:
+            fail_wi += 1
+            api_ids = set()
+        else:
+            api_ids = {int(x) for x in linked}
+        combined = text_ids | api_ids
+        pr_all_wi_ids[pid] = combined
+        all_wi_ids |= combined
+
+    if fail_wi:
+        client.warnings.append(
+            f"PRs: {fail_wi} work-item link lookup(s) failed for '{project}'.")
+
+    wi_fields = {}
+    if all_wi_ids:
+        extra = [dev_ref] if dev_ref else []
+        for w in client.items_by_id_global(sorted(all_wi_ids), extra):
+            wi_fields[w["id"]] = w.get("fields", {})
+
+    # Apply signal 2 (DEV Owner first, then AssignedTo)
+    still_unsettled = []
+    for pr in unsettled:
+        pid = pr["pullRequestId"]
+        matched_m, matched_by = None, None
+        for wi_id in pr_all_wi_ids.get(pid, set()):
+            f = wi_fields.get(wi_id, {})
+            dev = f.get(dev_ref) if dev_ref else None
+            if dev:
+                uid, name = _resolve_dev_owner(dev)
+                m = member_map.get(uid) or member_map.get(_norm_identity(name))
+                if m:
+                    matched_m, matched_by = m, "work item (DEV Owner)"
+                    break
+            if matched_m:
+                continue
+            at = f.get("System.AssignedTo")
+            if at:
+                at_email = (at.get("uniqueName", "") if isinstance(at, dict) else str(at)).lower()
+                at_id = (at.get("id", "") if isinstance(at, dict) else "").lower()
+                m = member_map.get(at_email) or member_map.get(at_id)
+                if m:
+                    matched_m, matched_by = m, "work item (AssignedTo)"
+        if matched_m:
+            settled[pid] = (pr, matched_m, matched_by)
+        else:
+            still_unsettled.append(pr)
+
+    # ── Pass 3: Commits (Signal 3) + name-in-branch (Signal 4) ───────────────
+    def _fetch_commits(pr):
+        repo = pr["repository"]["name"]
+        pid = pr["pullRequestId"]
+        return pid, client._pr_commits_authors(project, repo, pid)
+
+    with ThreadPoolExecutor(8) as ex:
+        commits_map = dict(ex.map(_fetch_commits, still_unsettled))
+
+    fail_commits = 0
+    for pr in still_unsettled:
+        pid = pr["pullRequestId"]
+        authors = commits_map.get(pid)
+        if authors is None:
+            fail_commits += 1
+            authors = []
+
+        matched_m, matched_by = None, None
+
+        for email, name in authors:
+            m = member_map.get(email)
+            if not m and name:
+                m = next((mv for mv in member_map.values()
+                           if mv["name"].lower() == name.lower()), None)
+            if m:
+                matched_m, matched_by = m, "commit author"
+                break
+
+        if not matched_m:
+            source = pr.get("sourceRefName", "").lower()
+            title_words = set(re.split(r'[-_/\s]+', source + " " + pr.get("title", "").lower()))
+            for first, m in first_name_map.items():
+                if first in title_words:
+                    matched_m, matched_by = m, "name in branch"
+                    break
+
+        if matched_m:
+            settled[pid] = (pr, matched_m, matched_by)
+
+    if fail_commits:
+        client.warnings.append(
+            f"PRs: {fail_commits} commit lookup(s) failed for '{project}'.")
+
+    return settled
+
+
+def _active_pr_matching(client, members, today=None):
+    """Match active PRs from all PR projects to selected members using 4-signal matching.
+    Returns (matched_rows, other_rows, check_msgs, all_active_raw, matched_active_raw).
     matched_rows have 'matched_by'; PRs matched only by name start with on=False.
+    matched_active_raw contains the raw PR objects for matched active PRs (for screenshots).
     """
     today = today or date.today()
 
-    member_map = {}   # email_lower / guid_lower → member
+    member_map = {}
     for m in members:
         if m.get("id"):
             member_map[m["id"].lower()] = m
         if m.get("guid"):
             member_map[m["guid"].lower()] = m
 
-    # First-name lookup: lowercase first name (4+ chars) → member
     first_name_map = {}
     for m in members:
         first = re.split(r'[ .@_]', m["name"].strip())[0].lower()
         if len(first) >= 4:
             first_name_map.setdefault(first, m)
 
-    # DEV Owner field reference (for external project work items)
     dev_ref = None
     if getattr(client, "ext_project", ""):
         dev_ref = client.dev_owner_field(client.ext_project) if hasattr(client, "dev_owner_field") else None
@@ -232,7 +361,8 @@ def _active_pr_matching(client, members, today=None):
     all_matched = []
     all_other = []
     check_msgs = []
-    _all_active_raw = []   # raw PR objects across all projects
+    _all_active_raw = []
+    _matched_active_raw = []
 
     for project in (getattr(client, "pr_projects", None) or []):
         try:
@@ -244,139 +374,9 @@ def _active_pr_matching(client, members, today=None):
         _all_active_raw.extend(active)
         n_total = len(active)
 
-        # ── Pass 1: Signal 1 (createdBy) ─────────────────────────────────────
-        settled = {}   # pr_id → (pr, member, matched_by_label)
-        unsettled = []
-        for pr in active:
-            cb = pr.get("createdBy") or {}
-            cb_email = (cb.get("uniqueName") or "").lower()
-            cb_id = (cb.get("id") or "").lower()
-            m = member_map.get(cb_email) or member_map.get(cb_id)
-            if m:
-                settled[pr["pullRequestId"]] = (pr, m, "createdBy")
-            else:
-                unsettled.append(pr)
+        settled = _match_prs_for_project(client, active, project, member_map, first_name_map, dev_ref)
+        _matched_active_raw.extend(pr for pr, _, _ in settled.values())
 
-        # ── Pass 2: Work-item signals for unsettled PRs ──────────────────────
-        # Collect WI IDs from text (title + description + source branch)
-        pr_text_ids = {}
-        for pr in unsettled:
-            text = " ".join([pr.get("title", ""), pr.get("description", ""),
-                             pr.get("sourceRefName", "")])
-            pr_text_ids[pr["pullRequestId"]] = _parse_wi_ids(text)
-
-        # Fetch /workitems endpoint for each unsettled PR (8 concurrent)
-        def _fetch_linked(pr):
-            repo = pr["repository"]["name"]
-            pid = pr["pullRequestId"]
-            return pid, client._pr_linked_wi_ids(project, repo, pid)
-
-        with ThreadPoolExecutor(8) as ex:
-            linked_map = dict(ex.map(_fetch_linked, unsettled))
-
-        all_wi_ids = set()
-        pr_all_wi_ids = {}
-        fail_wi = 0
-        for pr in unsettled:
-            pid = pr["pullRequestId"]
-            text_ids = pr_text_ids.get(pid, set())
-            linked = linked_map.get(pid)
-            if linked is None:
-                fail_wi += 1
-                api_ids = set()
-            else:
-                api_ids = {int(x) for x in linked}  # ensure int: devops.py already converts, belt-and-suspenders
-            combined = text_ids | api_ids
-            pr_all_wi_ids[pid] = combined
-            all_wi_ids |= combined
-
-        if fail_wi:
-            client.warnings.append(
-                f"PRs: {fail_wi} work-item link lookup(s) failed for '{project}'.")
-
-        # Batch-fetch work items (org-level)
-        wi_fields = {}   # id → fields dict
-        if all_wi_ids:
-            extra = [dev_ref] if dev_ref else []
-            for w in client.items_by_id_global(sorted(all_wi_ids), extra):
-                wi_fields[w["id"]] = w.get("fields", {})
-
-        # Apply signal 2 (DEV Owner first, then AssignedTo)
-        still_unsettled = []
-        for pr in unsettled:
-            pid = pr["pullRequestId"]
-            matched_m, matched_by = None, None
-            for wi_id in pr_all_wi_ids.get(pid, set()):
-                f = wi_fields.get(wi_id, {})
-                # DEV Owner
-                dev = f.get(dev_ref) if dev_ref else None
-                if dev:
-                    uid, name = _resolve_dev_owner(dev)
-                    m = member_map.get(uid) or member_map.get(_norm_identity(name))
-                    if m:
-                        matched_m, matched_by = m, "work item (DEV Owner)"
-                        break
-                # AssignedTo (keep looping to prefer DEV Owner match)
-                if matched_m:
-                    continue
-                at = f.get("System.AssignedTo")
-                if at:
-                    at_email = (at.get("uniqueName", "") if isinstance(at, dict) else str(at)).lower()
-                    at_id = (at.get("id", "") if isinstance(at, dict) else "").lower()
-                    m = member_map.get(at_email) or member_map.get(at_id)
-                    if m:
-                        matched_m, matched_by = m, "work item (AssignedTo)"
-            if matched_m:
-                settled[pid] = (pr, matched_m, matched_by)
-            else:
-                still_unsettled.append(pr)
-
-        # ── Pass 3: Commits + name-in-branch ─────────────────────────────────
-        def _fetch_commits(pr):
-            repo = pr["repository"]["name"]
-            pid = pr["pullRequestId"]
-            return pid, client._pr_commits_authors(project, repo, pid)
-
-        with ThreadPoolExecutor(8) as ex:
-            commits_map = dict(ex.map(_fetch_commits, still_unsettled))
-
-        fail_commits = 0
-        for pr in still_unsettled:
-            pid = pr["pullRequestId"]
-            authors = commits_map.get(pid)
-            if authors is None:
-                fail_commits += 1
-                authors = []
-
-            matched_m, matched_by = None, None
-
-            # Signal 3: commit author email, then name
-            for email, name in authors:
-                m = member_map.get(email)
-                if not m and name:
-                    m = next((mv for mv in member_map.values()
-                               if mv["name"].lower() == name.lower()), None)
-                if m:
-                    matched_m, matched_by = m, "commit author"
-                    break
-
-            # Signal 4: first name as whole word in source branch or title
-            if not matched_m:
-                source = pr.get("sourceRefName", "").lower()
-                title_words = set(re.split(r'[-_/\s]+', source + " " + pr.get("title", "").lower()))
-                for first, m in first_name_map.items():
-                    if first in title_words:
-                        matched_m, matched_by = m, "name in branch"
-                        break
-
-            if matched_m:
-                settled[pid] = (pr, matched_m, matched_by)
-
-        if fail_commits:
-            client.warnings.append(
-                f"PRs: {fail_commits} commit lookup(s) failed for '{project}'.")
-
-        # ── Build rows ────────────────────────────────────────────────────────
         n_matched = len(settled)
         if n_matched == 0 and n_total > 0:
             names = list(dict.fromkeys(
@@ -420,7 +420,50 @@ def _active_pr_matching(client, members, today=None):
                 row["matched_by"] = ""
                 all_other.append(row)
 
-    return all_matched, all_other, check_msgs, _all_active_raw
+    return all_matched, all_other, check_msgs, _all_active_raw, _matched_active_raw
+
+
+def _completed_pr_matching(client, sprint_start, sprint_end, members):
+    """Fetch completed PRs with closedDate in the sprint and match to team members.
+    Uses the same 4-signal matching as _active_pr_matching — not createdBy alone —
+    so PRs created by shared CI/bot accounts are matched via linked work items or
+    commit authors.
+
+    Signal-4-only matches (name in branch) do NOT count as merged PRs and their
+    screenshots are not shown.
+
+    Returns matched_prs: PR objects belonging to a team member via signals 1-3.
+    """
+    member_map = {}
+    for m in members:
+        if m.get("id"):
+            member_map[m["id"].lower()] = m
+        if m.get("guid"):
+            member_map[m["guid"].lower()] = m
+
+    first_name_map = {}
+    for m in members:
+        first = re.split(r'[ .@_]', m["name"].strip())[0].lower()
+        if len(first) >= 4:
+            first_name_map.setdefault(first, m)
+
+    dev_ref = None
+    if getattr(client, "ext_project", ""):
+        dev_ref = client.dev_owner_field(client.ext_project) if hasattr(client, "dev_owner_field") else None
+
+    matched = []
+
+    for project in (getattr(client, "pr_projects", None) or []):
+        try:
+            completed = client.completed_prs_in_range(project, sprint_start, sprint_end)
+        except Exception as e:
+            client.warnings.append(f"PRs: could not read completed PRs from '{project}': {e}")
+            continue
+        settled = _match_prs_for_project(client, completed, project, member_map, first_name_map, dev_ref)
+        # Correction 3: signal-4-only (name in branch) matches excluded from merged count and screenshots
+        matched += [pr for pr, _, matched_by in settled.values() if matched_by != "name in branch"]
+
+    return matched
 
 
 def build(client, sprint, members, today=None, count_ext_hours=False):
@@ -492,18 +535,12 @@ def build(client, sprint, members, today=None, count_ext_hours=False):
         i["col"], _ = category(i["fields"], types[0] if types else None)
     finished = lambda i: i["cat"] in ("Completed", "Resolved")
 
-    # Warn for members without a guid — kept for backward compat
-    for m in members:
-        if not m.get("guid"):
-            warnings.append(f"PRs: {m['name']} has no identity ID; their pull requests could not be fetched.")
-
     # ── Pull requests (4-signal matching) ────────────────────────────────────
-    guids = {m["guid"]: m for m in members if m.get("guid")}
-    prs_matched, other_prs, pr_check_msgs, all_active_raw, merged = [], [], [], [], []
+    prs_matched, other_prs, pr_check_msgs, all_active_raw, matched_active_raw = [], [], [], [], []
+    merged = []
     try:
-        prs_matched, other_prs, pr_check_msgs, all_active_raw = _active_pr_matching(client, members, today)
-        merged = [p for p in client.pull_requests("completed", guids)
-                  if sprint["start"] <= (p.get("closedDate") or "")[:10] <= sprint["end"]]
+        prs_matched, other_prs, pr_check_msgs, all_active_raw, matched_active_raw = _active_pr_matching(client, members, today)
+        merged = _completed_pr_matching(client, sprint["start"], sprint["end"], members)
     except Exception as _e:
         traceback.print_exc()
         client.warnings.append(f"Pending PRs: {_e}")
@@ -653,7 +690,7 @@ def build(client, sprint, members, today=None, count_ext_hours=False):
 
     # ── Screenshots ───────────────────────────────────────────────────────────
     try:
-        images = _images(client, all_items, all_active_raw + merged)
+        images = _images(client, all_items, matched_active_raw + merged)
     except Exception as _e:
         traceback.print_exc()
         client.warnings.append(f"Screenshots: {_e}")

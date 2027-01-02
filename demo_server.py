@@ -350,16 +350,19 @@ def pull(n, title, person, status, age, target="main", repo="booking-web", repo_
         "description": (
             f"Done\n![image.png]({ORG['url']}/p1/_apis/git/repositories/r1/pullRequests/{n}/attachments/pr.png)\n"
             f"![x](https://evil.example/steal.png)"
-            if n == 501 else ""
+            if n in (501, 530, 532) else ""
         ),
     }
 
 # PR-level work item links and commit authors (used by /workitems and /commits routes)
 # PR 521: linked to WI 200 (E200 in OPTIMO, DEV Owner = Asha) → signal 2 DEV Owner
-PR_WORKITEMS = {521: [200]}
-# PR 522: commit author = Kavi → signal 3
+# PR 530: completed, shared-creator, linked WI 110 (AssignedTo = Nimal) → signal 2 AssignedTo
+# PR 531: completed, shared-creator, commit author = Kavi → signal 3
+PR_WORKITEMS = {521: [200], 530: [110]}
 PR_COMMITS = {
     522: [{"commitId": "c001", "comment": "Fix API issue",
+           "author": {"email": "kavi@demo.test", "name": "Kavi Raj"}}],
+    531: [{"commitId": "c002", "comment": "Merged change",
            "author": {"email": "kavi@demo.test", "name": "Kavi Raj"}}],
 }
 
@@ -414,6 +417,17 @@ def PULLS(include_pagination=False):
     base.append(pull(526, "Task 173 follow-up review", 0, "active", 1,
                      creator=who_shared_pr(0)))
 
+    # ── Completed PRs with shared-account creators (signal 2 / 3 tests) ─────
+    # PR 530: created by shared account, WI 110 linked → Nimal via signal 2 AssignedTo; has screenshot
+    base.append(pull(530, "Booking flow refactor", 0, "completed", 5,
+                     creator=who_shared_pr(0)))
+    # PR 531: created by shared account, commit author Kavi → signal 3
+    base.append(pull(531, "Auth service update", 0, "completed", 3,
+                     creator=who_shared_pr(1)))
+    # PR 532: completed, shared-creator, no matching signal → unmatched; has screenshot
+    base.append(pull(532, "Infrastructure cleanup", 0, "completed", 2,
+                     creator=who_shared_pr(1)))
+
     # ── Pagination test: 101 dummy active PRs (IDs 600-700) ──────────────────
     if include_pagination:
         for n in range(600, 701):
@@ -435,6 +449,15 @@ def pulls(p):
     # For completed PRs (or when a creatorId is given): filter by creator
     if creator_id:
         filtered = [x for x in filtered if x["createdBy"]["id"] == creator_id]
+    # Apply closed-date range filter (api-version 7.1 queryTimeRangeType=closed)
+    range_type = a.get("searchCriteria.queryTimeRangeType")
+    if range_type == "closed":
+        min_time = (a.get("searchCriteria.minTime") or "")[:10]
+        max_time = (a.get("searchCriteria.maxTime") or "")[:10]
+        if min_time:
+            filtered = [x for x in filtered if (x.get("closedDate") or "")[:10] >= min_time]
+        if max_time:
+            filtered = [x for x in filtered if (x.get("closedDate") or "")[:10] < max_time]
     # Apply pagination
     page = filtered[skip: skip + top]
     return jsonify(value=page)
@@ -481,8 +504,8 @@ def batch_global():
 def threads(p, r, n): return jsonify(value=[{"comments": [{"content": f"Mobile view ![m]({ORG['url']}/_apis/wit/attachments/mobile.png)"}]}] if n == 501 else [])
 
 @fake.get("/org/_apis/wit/attachments/<n>")
-@fake.get("/org/p1/_apis/git/repositories/r1/pullRequests/501/attachments/<n>")
-def picture(n):
+@fake.get("/org/p1/_apis/git/repositories/r1/pullRequests/<int:pr_id>/attachments/<n>")
+def picture(n, pr_id=None):
     im = Image.new("RGB", (420, 800) if "mobile" in n else (1280, 720), "#e9f1ee")
     d = ImageDraw.Draw(im)
     d.rectangle((0, 0, im.width, 60), fill="#0b6b58")

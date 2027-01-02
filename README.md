@@ -13,7 +13,26 @@ Azure DevOps > User settings > Personal access tokens > New Token > Custom defin
 Token app memory-la mattum irukkum; save aagathu. Chat, email, code-la podatheenga.
 
 ## Template
-Munthina sprint-la neenga **kaiyala mudichcha deck**-ai template-a kudunga. App ethaiyum varaiyaathu; irukkira table row, bullet, picture frame, metrics box-kulla text mattum maaththum. Title, colour, font, position maaraathu.
+Munthina sprint-la neenga **kaiyala mudichcha deck**-ai template-a vaikkaanum. App ethaiyum varaiyaathu; irukkira table row, bullet, picture frame, metrics box-kulla text mattum maaththum. Title, colour, font, position maaraathu.
+
+### Template folder
+Project root-la `template/` folder create pannunga. Antha folder-la oru `.pptx` file vaikkanum (lock file `~$...` ignore aagum).
+
+```
+sprint-slides/
+  template/
+    my-last-sprint.pptx   ← ithai mattum vaikkanum
+  app.py
+  ...
+```
+
+- **Multiple files** koodaathu — app rendu file iruntha generate pannaamal error-a solluvaadu. Patha oru file mattum vaikkanum.
+- **Replace**: patha file-ai delete panni new file vaikkanum. Restart thaevai illai — next Generate-la new file use aagum.
+- **Download**: bottom bar-la "Download template" link irukkum.
+- App template folder-ai write, rename or delete panni sollaathu.
+
+Custom folder vendum-na `SPRINT_SLIDES_TEMPLATE_DIR` env var set pannunga.
+
 - Idam pathalaina antha slide-e thirumba varum (title-la 1/2 podaathu).
 - Oru section-la onnum illaina slide **hide** aagum, delete aagaathu.
 - Template-la illaatha section add aagaathu.
@@ -33,7 +52,7 @@ Cover labels: `Sprint Number:`, `Date:`, `Presented By:`, `START:`, `END:`.
 | Next steps | **Proposed** (or New) state-la irukkura ellaam thaana varum. Active items list-la untick-a irukkum. Team lead edit pannalam |
 | Sprint goals | Planned work-la ticked rows vachu app summarise panni kuddukkum. "Rebuild" button-la manual-aa edit pannalaam |
 
-Template, settings (token illai) and generated decks `data` folder-la irukkum.
+Settings (token illai) and generated decks `data` folder-la irukkum. Template `template/` folder-la irukkum.
 
 ## External work project (Change 1)
 Rendu project-la work nadakkum teams-ku (e.g., main project "Demo" + shared delivery project "OPTIMO"):

@@ -23,11 +23,48 @@ from devops import DevOps, DevOpsError
 
 HERE = Path(__file__).parent
 DATA = Path(os.environ.get("SPRINT_SLIDES_DATA", HERE / "data"))
-TEMPLATE, SETTINGS = DATA / "template.pptx", DATA / "settings.json"
+SETTINGS = DATA / "settings.json"
 PORT = int(os.environ.get("PORT", 5077))
 app = Flask(__name__, static_folder=str(HERE / "static"))
 app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024
 STATE = {"client": None, "report": None, "cache": {}}
+
+
+def _template_dir():
+    """Return the template directory. Re-evaluated on every call so env-var changes take effect."""
+    return Path(os.environ.get("SPRINT_SLIDES_TEMPLATE_DIR", HERE / "template"))
+
+
+_NO_TEMPLATE = "Put your PowerPoint template (.pptx) in the 'template' folder next to app.py."
+
+
+def _find_template():
+    """Return (path, message).  Exactly one of the two values is None.
+    Never writes to, renames, or deletes anything in the template folder.
+    Messages shown in the browser contain no absolute paths; full paths go to the console only.
+    """
+    d = _template_dir()
+    if not d.exists() or not d.is_dir():
+        print(f"[Sprint Slides] Template folder not found: {d}", flush=True)
+        return None, _NO_TEMPLATE
+    files = [f for f in sorted(d.iterdir())
+             if f.suffix.lower() == ".pptx" and not f.name.startswith("~$")]
+    if not files:
+        print(f"[Sprint Slides] No template in: {d}", flush=True)
+        return None, _NO_TEMPLATE
+    if len(files) > 1:
+        names = ", ".join(f.name for f in files)
+        print(f"[Sprint Slides] Multiple templates in {d}: {names}", flush=True)
+        return None, (f"Multiple templates found: {names}. "
+                      "Put only one .pptx file in the 'template' folder next to app.py.")
+    path = files[0]
+    try:
+        deck.Presentation(str(path))
+    except Exception:
+        print(f"[Sprint Slides] Cannot read template: {path}", flush=True)
+        return None, (f"Template \"{path.name}\" could not be read. "
+                      "If Windows blocks access, close it in PowerPoint.")
+    return path, None
 
 
 @app.before_request
@@ -59,12 +96,17 @@ def settings():
     s = json.loads(SETTINGS.read_text("utf-8")) if SETTINGS.exists() else {}
     if os.environ.get("SPRINT_SLIDES_ORG"):
         s.update(org=os.environ["SPRINT_SLIDES_ORG"], project="Demo", prProjects="Code", extProject="OPTIMO")
-    return jsonify(**s, demo=bool(os.environ.get("SPRINT_SLIDES_ORG")), hasTemplate=TEMPLATE.exists(), hasToken=bool(os.environ.get("AZDO_PAT")))
+    tpl_path, tpl_msg = _find_template()
+    return jsonify(**s, demo=bool(os.environ.get("SPRINT_SLIDES_ORG")),
+                   templateName=tpl_path.name if tpl_path else None,
+                   templateMsg=tpl_msg,
+                   hasToken=bool(os.environ.get("AZDO_PAT")))
 
 
 def save(**kw):
     DATA.mkdir(exist_ok=True)
     s = json.loads(SETTINGS.read_text("utf-8")) if SETTINGS.exists() else {}
+    s.pop("template", None)   # template key is no longer used
     SETTINGS.write_text(json.dumps({**s, **kw}, indent=2), "utf-8")   # the token is never written
 
 
@@ -155,26 +197,25 @@ def image(n):
     return send_file(io.BytesIO(picture(n)[0]), mimetype="image/png")
 
 
+@app.get("/api/template")
+def api_template():
+    """Download the current template file.  Takes no file name or path from the request."""
+    tpl_path, tpl_msg = _find_template()
+    if not tpl_path:
+        return jsonify(error=tpl_msg), 400
+    return send_file(tpl_path, as_attachment=True)
+
+
 @app.post("/api/generate")
 def generate():
     r = STATE["report"]
     if not r:
         raise ValueError("Load the sprint first.")
     b = json.loads(request.form["options"])
-    up = request.files.get("template")
-    if up and up.filename:
-        if not up.filename.lower().endswith(".pptx"):
-            raise ValueError("The template must be a .pptx file.")
-        data = up.read()
-        try:
-            deck.Presentation(io.BytesIO(data))
-        except Exception as e:
-            raise ValueError("That template could not be opened as a PowerPoint file.") from e
-        DATA.mkdir(exist_ok=True)
-        TEMPLATE.write_bytes(data)
-        save(template=up.filename)
-    if not TEMPLATE.exists():
-        raise ValueError("Choose your PowerPoint template first.")
+    # Any file uploaded in the request is silently ignored; the template comes from the folder.
+    tpl_path, tpl_msg = _find_template()
+    if not tpl_path:
+        raise ValueError(tpl_msg)
 
     if not b.get("date") or not b.get("by", "").strip():
         raise ValueError("Enter the presentation date and who is presenting.")
@@ -193,7 +234,7 @@ def generate():
     out = DATA / "output"
     out.mkdir(parents=True, exist_ok=True)
     name = re.sub(r"[^\w .-]", "_", f"{sp['name']} Review") + ".pptx"
-    log += deck.build(str(TEMPLATE), sections, cover, str(out / name))
+    log += deck.build(str(tpl_path), sections, cover, str(out / name))
     STATE["file"] = out / name
     return jsonify(log=log, name=name)
 
@@ -208,7 +249,7 @@ if __name__ == "__main__":
         import demo_server
         os.environ.update(SPRINT_SLIDES_ORG=demo_server.start(), AZDO_PAT="demo")
         DATA = HERE / "data-demo"
-        TEMPLATE, SETTINGS = DATA / "template.pptx", DATA / "settings.json"
+        SETTINGS = DATA / "settings.json"
     if "--no-browser" not in sys.argv:
         threading.Timer(1, lambda: webbrowser.open(f"http://127.0.0.1:{PORT}")).start()
     print(f"Sprint Slides: http://127.0.0.1:{PORT}  (Ctrl+C to stop)")
